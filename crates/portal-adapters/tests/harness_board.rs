@@ -443,9 +443,11 @@ fn codex_hides_subagent_rollouts_and_keeps_forks() {
         found,
         vec![user.to_string(), fork.to_string(), work.to_string()]
     );
+    // The project path keeps the form of whichever session was seen first.
+    // On Windows that is `C:\...`; the grouping key is the normalized form.
     assert_eq!(
-        snapshot[0].0.cwd.as_deref(),
-        Some(normalize_cwd(&repo.display().to_string()).as_str())
+        snapshot[0].0.cwd.as_deref().map(normalize_cwd),
+        Some(normalize_cwd(&repo.display().to_string()))
     );
     std::fs::remove_dir_all(&root).ok();
 }
