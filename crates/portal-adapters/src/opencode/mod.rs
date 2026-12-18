@@ -51,9 +51,10 @@ impl AgentAdapter for OpenCodeAdapter {
             launch_new: true,
             context_tokens: None, // depends entirely on the configured model
             write_confidence: None,
-            version_range_tested: "1.17.x".to_string(),
+            version_range_tested: "1.17.x and 2.2–2.3".to_string(),
             notes: vec![
                 "Sessions live in a SQLite DB (opencode.db)".to_string(),
+                "1.x uses session/message/part; 2.2+ uses session_v2/session_message".to_string(),
                 "A migration target via handoff brief; native import is planned".to_string(),
             ],
         }

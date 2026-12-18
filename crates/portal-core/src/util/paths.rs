@@ -165,6 +165,89 @@ fn percent_decode(s: &str) -> String {
     out
 }
 
+/// Parent repository of a workspace that lives in a known agent worktree,
+/// when that parent can be recovered without guessing.
+///
+/// Two layouts are reliable:
+/// - Claude Code checks out worktrees at `<repo>/.claude/worktrees/<name>`,
+///   so the parent is the path prefix before that marker.
+/// - Codex and Antigravity keep worktrees under `~/.codex/worktrees` and
+///   `~/.gemini/antigravity/worktrees`. The directory name is not the parent
+///   repo. The parent is taken only from a git worktree `.git` file whose
+///   `gitdir:` points at `<repo>/.git/worktrees/<name>`.
+///
+/// Returns None for an ordinary checkout, and for a worktree whose parent
+/// cannot be read. Callers then keep the workspace as its own project.
+pub fn worktree_parent(cwd: &str) -> Option<String> {
+    let normalized = normalize_cwd(cwd);
+    if let Some(parent) = path_marker_parent(&normalized, "/.claude/worktrees/") {
+        return Some(parent);
+    }
+    if path_contains_marker(&normalized, "/.codex/worktrees/")
+        || path_contains_marker(&normalized, "/.gemini/antigravity/worktrees/")
+    {
+        return gitdir_worktree_parent(cwd);
+    }
+    None
+}
+
+/// Workspace used to group a session with its repository. A known worktree
+/// joins its parent; every other path is unchanged.
+pub fn project_workspace(cwd: &str) -> String {
+    worktree_parent(cwd).unwrap_or_else(|| cwd.to_string())
+}
+
+fn path_contains_marker(normalized: &str, marker: &str) -> bool {
+    marker_index(normalized, marker).is_some()
+}
+
+fn path_marker_parent(normalized: &str, marker: &str) -> Option<String> {
+    let index = marker_index(normalized, marker)?;
+    let parent = &normalized[..index];
+    let rest = &normalized[index + marker.len()..];
+    if parent.is_empty() || rest.is_empty() {
+        return None;
+    }
+    Some(parent.to_string())
+}
+
+fn marker_index(haystack: &str, marker: &str) -> Option<usize> {
+    haystack
+        .to_ascii_lowercase()
+        .find(&marker.to_ascii_lowercase())
+}
+
+fn gitdir_worktree_parent(cwd: &str) -> Option<String> {
+    let candidates = [cwd.to_string(), cwd.replace('\\', "/")];
+    for candidate in candidates {
+        let path = Path::new(&candidate);
+        let Ok(raw) = std::fs::read_to_string(path.join(".git")) else {
+            continue;
+        };
+        let Some(line) = raw.lines().next() else {
+            continue;
+        };
+        let Some(gitdir) = line.trim().strip_prefix("gitdir:") else {
+            continue;
+        };
+        let gitdir = gitdir.trim();
+        if gitdir.is_empty() {
+            continue;
+        }
+        let gitdir_path = Path::new(gitdir);
+        let resolved = if gitdir_path.is_absolute() {
+            gitdir_path.to_path_buf()
+        } else {
+            path.join(gitdir_path)
+        };
+        let normalized = normalize_cwd(&resolved.to_string_lossy());
+        if let Some(parent) = path_marker_parent(&normalized, "/.git/worktrees/") {
+            return Some(parent);
+        }
+    }
+    None
+}
+
 /// Human label for a workspace: its final path segment.
 pub fn label_from_cwd(cwd: &str) -> String {
     let normalized = normalize_cwd(cwd);
@@ -215,5 +298,56 @@ mod tests {
             Some(r"P:\ecce\gespatri")
         );
         assert_eq!(file_uri_to_path("p:/afterpic"), None);
+    }
+
+    #[test]
+    fn claude_worktree_groups_with_its_repository() {
+        assert_eq!(
+            worktree_parent(r"P:\repo\.claude\worktrees\feat"),
+            Some("p:/repo".into())
+        );
+        assert_eq!(
+            worktree_parent("/home/igorls/dev/meshguard/.claude/worktrees/swarm"),
+            Some("/home/igorls/dev/meshguard".into())
+        );
+        assert_eq!(worktree_parent(r"P:\repo"), None);
+        assert_eq!(worktree_parent("/.claude/worktrees/feat"), None);
+    }
+
+    #[test]
+    fn external_worktree_parent_comes_from_gitdir() {
+        let root = std::env::temp_dir().join(format!("portal-wt-{}", std::process::id()));
+        let repo = root.join("draftline");
+        let worktree = root
+            .join(".gemini")
+            .join("antigravity")
+            .join("worktrees")
+            .join("draftline")
+            .join("sync_studio_rendering");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!(
+                "gitdir: {}/.git/worktrees/sync_studio_rendering\n",
+                repo.display()
+            ),
+        )
+        .unwrap();
+
+        let parent = worktree_parent(&worktree.display().to_string());
+        assert_eq!(
+            parent.as_deref(),
+            Some(normalize_cwd(&repo.display().to_string()).as_str())
+        );
+
+        let bare = root
+            .join(".gemini")
+            .join("antigravity")
+            .join("worktrees")
+            .join("draftline")
+            .join("no-git");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert_eq!(worktree_parent(&bare.display().to_string()), None);
+        std::fs::remove_dir_all(root).ok();
     }
 }

@@ -9,6 +9,7 @@ pub mod claude_code;
 pub mod claude_cowork;
 pub mod codex;
 pub mod copilot;
+pub mod cursor;
 pub mod factory_droid;
 pub mod grok;
 pub mod junie;
@@ -29,6 +30,7 @@ pub fn builtin_adapters() -> Vec<Arc<dyn AgentAdapter>> {
         Arc::new(opencode::OpenCodeAdapter),
         Arc::new(antigravity::AntigravityAdapter),
         Arc::new(copilot::CopilotAdapter),
+        Arc::new(cursor::CursorAdapter),
         Arc::new(grok::GrokAdapter),
         Arc::new(factory_droid::FactoryDroidAdapter),
         Arc::new(pi::PiAdapter),

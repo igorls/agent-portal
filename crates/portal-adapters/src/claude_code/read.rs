@@ -73,6 +73,7 @@ pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<Can
         .and_then(|v| v["version"].as_str())
         .map(str::to_string);
 
+    let mut title_custom = None;
     let mut title_ai = None;
     let mut title_summary = None;
 
@@ -112,6 +113,14 @@ pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<Can
     for record in &records {
         let kind = record["type"].as_str().unwrap_or("");
         match kind {
+            "custom-title" => {
+                if let Some(t) = record["customTitle"]
+                    .as_str()
+                    .filter(|t| !t.trim().is_empty())
+                {
+                    title_custom = Some(t.to_string());
+                }
+            }
             "ai-title" => {
                 if let Some(t) = record["aiTitle"].as_str() {
                     title_ai = Some(t.to_string());
@@ -177,7 +186,8 @@ pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<Can
         });
     }
 
-    let title = title_ai
+    let title = title_custom
+        .or(title_ai)
         .or(title_summary)
         .or_else(|| first_user_text(&timeline));
 

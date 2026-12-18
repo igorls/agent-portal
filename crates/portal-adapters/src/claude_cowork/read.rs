@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
@@ -53,18 +53,38 @@ pub fn snapshot(inst: &Installation) -> Result<Vec<(ProjectRef, Vec<SessionSumma
 }
 
 pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<CanonicalSession> {
-    let root = PathBuf::from(&inst.store_root);
-    if locator.native_id.starts_with("cse_") {
-        read_remote(inst, &root, locator)
-    } else {
-        read_local(inst, &root, locator)
+    let roots = super::store_roots(&PathBuf::from(&inst.store_root));
+    let mut last = None;
+    for root in &roots {
+        let attempt = if locator.native_id.starts_with("cse_") {
+            read_remote(inst, root, locator)
+        } else {
+            read_local(inst, root, locator)
+        };
+        match attempt {
+            Ok(session) => return Ok(session),
+            Err(error) => last = Some(error),
+        }
     }
+    Err(last.unwrap_or_else(|| PortalError::Other("Cowork session not found".into())))
 }
 
 fn records(inst: &Installation) -> Result<Vec<SessionRecord>> {
-    let root = PathBuf::from(&inst.store_root);
-    let entries = cache::relevant_entries(&root);
-    let grants = remote_folder_grants(&root);
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for root in super::store_roots(&PathBuf::from(&inst.store_root)) {
+        for record in records_at(&root)? {
+            if seen.insert(record.summary.native_id.clone()) {
+                out.push(record);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn records_at(root: &Path) -> Result<Vec<SessionRecord>> {
+    let entries = cache::relevant_entries(root);
+    let grants = remote_folder_grants(root);
     let mut by_id: HashMap<String, Value> = HashMap::new();
     let mut cache_bytes: HashMap<String, u64> = HashMap::new();
     let mut cache_paths: HashMap<String, String> = HashMap::new();
@@ -146,7 +166,7 @@ fn records(inst: &Installation) -> Result<Vec<SessionRecord>> {
         });
     }
 
-    out.extend(local_records(&root)?);
+    out.extend(local_records(root)?);
     Ok(out)
 }
 

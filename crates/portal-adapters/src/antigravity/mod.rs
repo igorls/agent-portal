@@ -4,8 +4,10 @@
 //! `~/.gemini` (current IDE, legacy IDE, CLI). Each conversation DB has a
 //! `steps` table whose `step_payload` is schema-less protobuf with plaintext
 //! strings (see `proto`/`read`). Enumeration metadata (title, workspace) comes
-//! from the IDE's `agyhub_summaries_proto.pb` and the CLI's
-//! `conversation_summaries.db` (see `summaries`).
+//! from the IDE protobuf `agyhub_summaries_proto.pb`, the IDE SQLite
+//! `conversation_summaries.db`, and the CLI's `conversation_summaries.db`
+//! (see `summaries`). Swarm and subagent children recorded there are hidden.
+//! CLI-only conversation files are not listed: they are probe and sandbox runs.
 //!
 //! v1 is read + brief-target; native write isn't attempted (the step protobuf
 //! isn't fully specified). Opened read-only so Antigravity's live DBs are never
@@ -25,12 +27,24 @@ use portal_core::dto::{
 use portal_core::error::{PortalError, Result};
 use portal_core::ir::CanonicalSession;
 use portal_core::migration::types::CommandSpec;
-use portal_core::util::paths::{cli_version, find_cli, label_from_cwd, normalize_cwd};
+use portal_core::util::paths::{
+    cli_version, find_cli, label_from_cwd, normalize_cwd, project_workspace,
+};
 
 pub const ID: &str = "antigravity";
 
-/// The conversation stores, newest layout first.
+/// The conversation stores, newest layout first. Detection and direct reads
+/// still see the CLI tree.
 const ROOTS: &[&str] = &["antigravity", "antigravity-ide", "antigravity-cli"];
+
+/// Roots whose conversation files are listed on the board.
+///
+/// `antigravity-cli` is omitted on purpose. Those files are temp, sandbox,
+/// probe, and `.tmp` research runs. Listing them replaces the swarm clutter
+/// with hundreds of one-off projects. The CLI summaries database is still
+/// read so a top-level IDE conversation that also has a CLI row keeps its
+/// metadata, with a blank parent treated as no parent.
+const BOARD_ROOTS: &[&str] = &["antigravity", "antigravity-ide"];
 
 pub struct AntigravityAdapter;
 
@@ -123,7 +137,7 @@ impl AgentAdapter for AntigravityAdapter {
             std::collections::HashMap::new();
         let mut seen: HashSet<String> = HashSet::new();
 
-        for root in ROOTS {
+        for root in BOARD_ROOTS {
             let dir = gemini.join(root).join("conversations");
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
@@ -144,6 +158,7 @@ impl AgentAdapter for AntigravityAdapter {
                     continue; // hide subagent trajectories, like Claude sidechains
                 }
                 let cwd = summary.workspace.clone();
+                let grouped = cwd.as_deref().map(project_workspace);
                 let modified = entry
                     .metadata()
                     .ok()
@@ -155,7 +170,7 @@ impl AgentAdapter for AntigravityAdapter {
                     .or(modified);
                 let updated_ms = updated.map(|u| u.timestamp_millis()).unwrap_or(0);
 
-                let project_key = cwd
+                let project_key = grouped
                     .as_deref()
                     .map(normalize_cwd)
                     .unwrap_or_else(|| "unknown".to_string());
@@ -176,7 +191,7 @@ impl AgentAdapter for AntigravityAdapter {
                     maybe_live: updated_ms > 0 && (now_ms - updated_ms) < 120_000,
                 };
 
-                let label = cwd
+                let label = grouped
                     .as_deref()
                     .map(label_from_cwd)
                     .unwrap_or_else(|| "unknown".to_string());
@@ -184,7 +199,7 @@ impl AgentAdapter for AntigravityAdapter {
                     (
                         ProjectRef {
                             key: project_key,
-                            cwd: cwd.clone(),
+                            cwd: grouped.clone(),
                             label,
                         },
                         Vec::new(),

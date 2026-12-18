@@ -6,7 +6,8 @@
 //! JSONL envelope fields: `sessionId`, `cwd`, `gitBranch`, `timestamp`,
 //! `uuid`/`parentUuid`, `isMeta`. Record types include the documented
 //! `user`/`assistant`/`summary`/`system` plus harness-variant extras
-//! (`mode`, `permission-mode`, `ai-title` with an `aiTitle` field,
+//! (`mode`, `permission-mode`, `custom-title` with a `customTitle` field,
+//! `ai-title` with an `aiTitle` field,
 //! `file-history-snapshot`, `attachment`, `last-prompt`) — parsers must
 //! tolerate anything unknown.
 
@@ -27,7 +28,9 @@ use portal_core::error::Result;
 use portal_core::ir::CanonicalSession;
 use portal_core::migration::types::{CommandSpec, WriteOptions, WritePlan, WrittenSession};
 use portal_core::util::jsonl::{self, JsonlPeek};
-use portal_core::util::paths::{cli_version, find_cli, label_from_cwd};
+use portal_core::util::paths::{
+    cli_version, find_cli, label_from_cwd, normalize_cwd, worktree_parent,
+};
 
 pub const ID: &str = "claude-code";
 
@@ -76,24 +79,15 @@ impl AgentAdapter for ClaudeCodeAdapter {
     }
 
     fn list_projects(&self, inst: &Installation) -> Result<Vec<ProjectRef>> {
-        let store_root = PathBuf::from(&inst.store_root);
-        let slug_to_cwd = load_slug_cwd_map(&store_root);
+        Ok(self
+            .snapshot(inst)?
+            .into_iter()
+            .map(|(project, _)| project)
+            .collect())
+    }
 
-        let mut projects = Vec::new();
-        for entry in std::fs::read_dir(&store_root)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let key = entry.file_name().to_string_lossy().to_string();
-            let cwd = slug_to_cwd.get(&key).cloned();
-            let label = cwd
-                .as_deref()
-                .map(label_from_cwd)
-                .unwrap_or_else(|| key.clone());
-            projects.push(ProjectRef { key, cwd, label });
-        }
-        Ok(projects)
+    fn snapshot(&self, inst: &Installation) -> Result<Vec<(ProjectRef, Vec<SessionSummary>)>> {
+        enumerate(inst)
     }
 
     fn read_session(
@@ -156,32 +150,130 @@ impl AgentAdapter for ClaudeCodeAdapter {
         inst: &Installation,
         project: &ProjectRef,
     ) -> Result<Vec<SessionSummary>> {
-        let dir = PathBuf::from(&inst.store_root).join(&project.key);
-        let mut sessions = Vec::new();
-        let read_dir = match std::fs::read_dir(&dir) {
-            Ok(rd) => rd,
-            Err(_) => return Ok(sessions),
-        };
+        Ok(self
+            .snapshot(inst)?
+            .into_iter()
+            .find(|(candidate, _)| candidate.key == project.key)
+            .map(|(_, sessions)| sessions)
+            .unwrap_or_default())
+    }
+}
 
-        for entry in read_dir.flatten() {
-            let path = entry.path();
+fn enumerate(inst: &Installation) -> Result<Vec<(ProjectRef, Vec<SessionSummary>)>> {
+    let store_root = PathBuf::from(&inst.store_root);
+    let slug_to_cwd = load_slug_cwd_map(&store_root);
+    let mut pending = Vec::new();
+
+    let read_dir = match std::fs::read_dir(&store_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error.into()),
+    };
+
+    for entry in read_dir {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let slug = entry.file_name().to_string_lossy().to_string();
+        let mapped = slug_to_cwd.get(&slug).cloned();
+        let Ok(files) = std::fs::read_dir(entry.path()) else {
+            continue;
+        };
+        let placeholder = ProjectRef {
+            key: slug.clone(),
+            cwd: mapped.clone(),
+            label: mapped
+                .as_deref()
+                .map(label_from_cwd)
+                .unwrap_or_else(|| slug.clone()),
+        };
+        for file in files.flatten() {
+            let path = file.path();
             if !is_session_file(&path) {
                 continue;
             }
-            let meta = match entry.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
+            let Ok(meta) = file.metadata() else {
+                continue;
             };
             if meta.len() == 0 {
                 continue;
             }
-            match summarize_session(&path, project, meta.len(), meta.modified().ok()) {
-                Some(summary) => sessions.push(summary),
-                None => continue,
+            let Some(summary) =
+                summarize_session(&path, &placeholder, meta.len(), meta.modified().ok())
+            else {
+                continue;
+            };
+            let workspace = summary.cwd.clone().or(mapped.clone());
+            pending.push((slug.clone(), workspace, summary));
+        }
+    }
+
+    // A non-worktree session owns the slug its directory already uses, so
+    // existing project keys stay stable. Worktree sessions join that slug
+    // when the parent repository is one of those checkouts.
+    let mut owner_slug: HashMap<String, String> = HashMap::new();
+    let mut owner_cwd: HashMap<String, String> = HashMap::new();
+    for (slug, cwd) in &slug_to_cwd {
+        if worktree_parent(cwd).is_none() {
+            owner_slug
+                .entry(normalize_cwd(cwd))
+                .or_insert_with(|| slug.clone());
+            owner_cwd.entry(slug.clone()).or_insert_with(|| cwd.clone());
+        }
+    }
+    for (slug, workspace, _) in &pending {
+        if let Some(workspace) = workspace {
+            if worktree_parent(workspace).is_none() {
+                owner_slug
+                    .entry(normalize_cwd(workspace))
+                    .or_insert_with(|| slug.clone());
+                owner_cwd
+                    .entry(slug.clone())
+                    .or_insert_with(|| workspace.clone());
             }
         }
-        Ok(sessions)
     }
+
+    let mut by_project: HashMap<String, (ProjectRef, Vec<SessionSummary>)> = HashMap::new();
+    for (slug, workspace, mut summary) in pending {
+        let parent = workspace.as_deref().and_then(worktree_parent);
+        let (key, project_cwd) = if let Some(parent) = parent {
+            let norm = normalize_cwd(&parent);
+            if let Some(owner) = owner_slug.get(&norm) {
+                let cwd = owner_cwd.get(owner).cloned().unwrap_or(parent);
+                (owner.clone(), cwd)
+            } else {
+                (norm, parent)
+            }
+        } else {
+            let cwd = workspace
+                .clone()
+                .or_else(|| slug_to_cwd.get(&slug).cloned())
+                .unwrap_or_default();
+            (slug, cwd)
+        };
+        summary.project_key = key.clone();
+        let label = if project_cwd.is_empty() {
+            key.clone()
+        } else {
+            label_from_cwd(&project_cwd)
+        };
+        let entry = by_project.entry(key.clone()).or_insert_with(|| {
+            (
+                ProjectRef {
+                    key,
+                    cwd: (!project_cwd.is_empty()).then_some(project_cwd),
+                    label,
+                },
+                Vec::new(),
+            )
+        });
+        entry.1.push(summary);
+    }
+    Ok(by_project.into_values().collect())
 }
 
 /// Top-level `<uuid>.jsonl` files only: sidechain transcripts (`agent-*`) and
@@ -285,26 +377,35 @@ fn timestamp_of(v: &Value) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
-/// `{"type":"ai-title","aiTitle":"..."}` (harness variant, usually near one
-/// end) or `{"type":"summary","summary":"..."}` (public format).
+/// User-set `custom-title` wins over the generated `ai-title`, which wins over
+/// a public `summary`. The latest record of each kind is the one nearest the
+/// end of the file (renames are appended).
 fn find_title(peek: &JsonlPeek) -> Option<String> {
-    let scan = peek.tail.iter().rev().chain(peek.head.iter());
-    for v in scan {
-        match v["type"].as_str() {
-            Some("ai-title") => {
-                if let Some(t) = v["aiTitle"].as_str() {
-                    return Some(t.to_string());
-                }
+    let mut custom = None;
+    let mut ai = None;
+    let mut summary = None;
+    for record in peek.tail.iter().rev().chain(peek.head.iter()) {
+        match record["type"].as_str() {
+            Some("custom-title") if custom.is_none() => {
+                custom = nonempty(record["customTitle"].as_str());
             }
-            Some("summary") => {
-                if let Some(t) = v["summary"].as_str() {
-                    return Some(t.to_string());
-                }
+            Some("ai-title") if ai.is_none() => {
+                ai = nonempty(record["aiTitle"].as_str());
+            }
+            Some("summary") if summary.is_none() => {
+                summary = nonempty(record["summary"].as_str());
             }
             _ => {}
         }
     }
-    None
+    custom.or(ai).or(summary)
+}
+
+fn nonempty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 fn first_user_text(head: &[Value]) -> Option<String> {
