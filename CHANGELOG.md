@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Cursor** agent transcripts (read-only). Sessions under
+  `~/.cursor/projects/<slug>/agent-transcripts` are listed and opened.
+  The project slug is not turned back into a path. ACP sessions are not read.
+
+### Fixed
+- **Antigravity** swarm and subagent worktree conversations stay off the board.
+  A blank `parent_conversation_id` (the column default) is not a parent, so
+  top-level IDE conversations that also appear in the CLI summaries database
+  are listed again. CLI-only probe conversations stay off the board. A real
+  worktree such as `antigravity/worktrees/draftline/sync_studio_rendering`
+  stays visible and groups with its repository only when that parent can be
+  read from the worktree's gitdir.
+- **OpenCode 2.2–2.3** sessions in `session_v2` / `session_message` are listed
+  and read. OpenCode 1.x `session` / `message` / `part` databases still work.
+  Child sessions (`parent_id`) stay hidden.
+- **Claude Cowork** on Windows finds the Store app data under
+  `%LOCALAPPDATA%\Claude-Data\claude_<id>\` as well as the older
+  `%APPDATA%\Claude` location.
+- **Claude Code** uses a `custom-title` record when the session has no
+  `ai-title`. Sessions checked out under `<repo>/.claude/worktrees/<name>`
+  group with the parent repository.
+- **Codex** rollouts with `thread_source=subagent` are hidden. Other rollouts,
+  including ones that only record a parent thread id, stay listed.
+- **Grok Build** sessions whose `session_kind` is `subagent`,
+  `subagent_resume`, or `subagent_fork` are hidden. Headless sessions stay
+  listed. A `worktree` session groups with `source_workspace_dir` when that
+  parent is present.
+
 ## [0.2.2] - 2026-08-20
 
 ### Added

@@ -23,6 +23,7 @@ background session titling) — your sessions are never sent to any cloud servic
 | OpenCode | ✓ | ✓ | |
 | Antigravity (Gemini) | ✓ | — | protobuf + SQLite summaries |
 | GitHub Copilot | ✓ | — | VS Code chat sessions |
+| Cursor | ✓ | — | `~/.cursor/projects/<slug>/agent-transcripts`; slug is not a path |
 | Grok Build | ✓ | Claude Code only | Native store (or `grok import` on older CLIs); brief for other sources |
 | Factory Droid | ✓ | — | `~/.factory/sessions`; resume + brief target |
 | Pi | ✓ | — | `~/.pi/agent/sessions`; resume + brief target |

@@ -24,7 +24,9 @@ use portal_core::error::Result;
 use portal_core::ir::CanonicalSession;
 use portal_core::migration::types::{CommandSpec, WriteOptions, WritePlan, WrittenSession};
 use portal_core::util::jsonl;
-use portal_core::util::paths::{cli_version, find_cli, label_from_cwd, normalize_cwd};
+use portal_core::util::paths::{
+    cli_version, find_cli, label_from_cwd, normalize_cwd, project_workspace,
+};
 
 pub const ID: &str = "codex";
 
@@ -168,13 +170,14 @@ impl AgentAdapter for CodexAdapter {
             };
 
             let cwd = summary.cwd.clone().unwrap_or_else(|| "unknown".to_string());
-            let key = normalize_cwd(&cwd);
+            let project_cwd = project_workspace(&cwd);
+            let key = normalize_cwd(&project_cwd);
             let entry = by_project.entry(key.clone()).or_insert_with(|| {
                 (
                     ProjectRef {
                         key,
-                        cwd: Some(cwd.clone()),
-                        label: label_from_cwd(&cwd),
+                        cwd: Some(project_cwd.clone()),
+                        label: label_from_cwd(&project_cwd),
                     },
                     Vec::new(),
                 )
@@ -240,6 +243,10 @@ fn summarize_rollout(
         .find(|v| v["type"] == "session_meta")
         .map(|v| &v["payload"])?;
 
+    if codex_subagent(session_meta) {
+        return None;
+    }
+
     let native_id = session_meta["id"]
         .as_str()
         .or_else(|| session_meta["session_id"].as_str())?
@@ -298,6 +305,18 @@ fn summarize_rollout(
         store_path: path.display().to_string(),
         maybe_live,
     })
+}
+
+/// Codex 0.177 records subagent rollouts with `thread_source=subagent`
+/// (older files use `source`) and a `parent_thread_id`. Those are sidechains,
+/// not board sessions. A top-level `source=cli` rollout stays visible.
+fn codex_subagent(meta: &Value) -> bool {
+    let source = meta["thread_source"]
+        .as_str()
+        .or_else(|| meta["source"].as_str())
+        .or_else(|| meta["source"]["thread_source"].as_str())
+        .unwrap_or("");
+    source.eq_ignore_ascii_case("subagent")
 }
 
 fn parse_ts(s: &str) -> Option<DateTime<Utc>> {

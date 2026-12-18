@@ -82,6 +82,7 @@ export class SessionPreview {
       opencode: 'OpenCode',
       antigravity: 'Antigravity',
       copilot: 'GitHub Copilot',
+      cursor: 'Cursor',
       'grok-build': 'Grok Build',
       'factory-droid': 'Factory Droid',
       pi: 'Pi',

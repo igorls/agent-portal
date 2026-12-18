@@ -10,7 +10,7 @@
 mod cache;
 mod read;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use portal_core::adapter::{AgentAdapter, HostEnv, SessionLocator};
 use portal_core::dto::{
@@ -45,6 +45,7 @@ impl AgentAdapter for ClaudeCoworkAdapter {
             version_range_tested: "Claude Desktop 1.21459.x".into(),
             notes: vec![
                 "Reads legacy local sessions and cached remote Cowork sessions".into(),
+                "On Windows, finds the Store app under %LOCALAPPDATA%\\Claude-Data and the older %APPDATA%\\Claude location".into(),
                 "Remote history may disappear when Claude Desktop evicts its HTTP cache".into(),
                 "Remote cache parsing is experimental and version-gated by fixtures".into(),
                 "Native Cowork store writes are disabled".into(),
@@ -53,14 +54,21 @@ impl AgentAdapter for ClaudeCoworkAdapter {
     }
 
     fn detect(&self, env: &HostEnv) -> Option<Installation> {
-        let store_root = env.store_root(ID, default_root(&env.home));
-        if !store_root.is_dir() {
-            return None;
+        if let Some(configured) = env.store_overrides.get(ID) {
+            if configured.is_dir() {
+                return Some(Installation {
+                    cli_path: desktop_app_path(),
+                    version: None,
+                    store_root: configured.display().to_string(),
+                });
+            }
         }
+        let roots = discover_roots(&env.home);
+        let primary = roots.into_iter().next()?;
         Some(Installation {
             cli_path: desktop_app_path(),
             version: None,
-            store_root: store_root.display().to_string(),
+            store_root: primary.display().to_string(),
         })
     }
 
@@ -122,4 +130,98 @@ fn desktop_app_path() -> Option<String> {
 #[cfg(not(target_os = "macos"))]
 fn desktop_app_path() -> Option<String> {
     None
+}
+
+/// Claude Desktop data roots under a home directory.
+///
+/// The Microsoft Store app no longer uses `%APPDATA%\Claude`. Current installs
+/// keep Cowork data in `%LOCALAPPDATA%\Claude-Data\claude_<publisher>\`, which
+/// contains `local-agent-mode-sessions` and `claude-code-sessions`. Older
+/// installs still use Roaming or the MSIX `LocalCache\Roaming\Claude` redirect.
+/// Every candidate that actually holds a store is returned; the legacy path
+/// stays in the list when it does.
+pub(crate) fn discover_roots(home: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let claude_data = home.join("AppData").join("Local").join("Claude-Data");
+    push_root(&mut roots, &claude_data);
+    if let Ok(entries) = std::fs::read_dir(&claude_data) {
+        for entry in entries.flatten() {
+            push_root(&mut roots, &entry.path());
+        }
+    }
+    push_root(&mut roots, &default_root(home));
+    push_root(
+        &mut roots,
+        &home.join("AppData").join("Roaming").join("Claude"),
+    );
+    let packages = home.join("AppData").join("Local").join("Packages");
+    if let Ok(entries) = std::fs::read_dir(&packages) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !(name.starts_with("Claude_") || name.starts_with("AnthropicPBC.Claude_")) {
+                continue;
+            }
+            push_root(
+                &mut roots,
+                &entry
+                    .path()
+                    .join("LocalCache")
+                    .join("Roaming")
+                    .join("Claude"),
+            );
+        }
+    }
+    roots
+}
+
+/// Roots to read for an installation. A configured store is always included.
+/// When that path sits under a home directory, sibling Claude roots are too,
+/// so a Store install and an older Roaming install are both visible.
+pub(crate) fn store_roots(configured: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(home) = infer_home(configured) {
+        for root in discover_roots(&home) {
+            push_unique(&mut roots, root);
+        }
+    }
+    if looks_like_claude_root(configured) {
+        push_unique(&mut roots, configured.to_path_buf());
+    }
+    if roots.is_empty() && configured.is_dir() {
+        roots.push(configured.to_path_buf());
+    }
+    roots
+}
+
+fn infer_home(path: &Path) -> Option<PathBuf> {
+    let mut current = path.to_path_buf();
+    loop {
+        if let Some(name) = current.file_name().and_then(|value| value.to_str()) {
+            if name == "AppData" || name == ".config" || name == "Library" {
+                return current.parent().map(Path::to_path_buf);
+            }
+        }
+        if !current.pop() {
+            return None;
+        }
+    }
+}
+
+fn looks_like_claude_root(path: &Path) -> bool {
+    path.join("local-agent-mode-sessions").is_dir()
+        || path.join("claude-code-sessions").is_dir()
+        || path.join("Cache").join("Cache_Data").is_dir()
+}
+
+fn push_root(roots: &mut Vec<PathBuf>, path: &Path) {
+    if looks_like_claude_root(path) {
+        push_unique(roots, path.to_path_buf());
+    }
+}
+
+fn push_unique(roots: &mut Vec<PathBuf>, path: PathBuf) {
+    if !roots.iter().any(|existing| existing == &path) {
+        roots.push(path);
+    }
 }
