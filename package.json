@@ -16,6 +16,6 @@
     "mcp:http-smoke": "pwsh -File scripts/mcp-http-smoke.ps1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2"
+    "@tauri-apps/cli": "^2.13.1"
   }
 }
