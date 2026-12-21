@@ -14,6 +14,7 @@ use portal_core::ir::{
     Attachment, Block, CanonicalSession, Fidelity, LossCode, LossNote, Role, SessionIdentity,
     TokenUsage, Turn, UsageTotals, Workspace, IR_VERSION,
 };
+use portal_core::media;
 use portal_core::util::paths::{label_from_cwd, normalize_cwd};
 
 use super::ID;
@@ -28,6 +29,23 @@ const KNOWN_NOISE: &[&str] = &[
     "attachment",
     "queue-operation",
     "agent-name",
+    "api-request",
+    "api-request-blob",
+    "api-request-route",
+    "api-request-shape",
+    "artifact-autoreact-ledger",
+    "artifact-comment-monitor",
+    "atis-latch",
+    "bridge-session",
+    "call-started",
+    "cost-state",
+    "data-flow-records",
+    "file-history-delta",
+    "frame-link",
+    "pr-link",
+    "repl-mode",
+    "session-owner",
+    "tools-used",
 ];
 
 pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<CanonicalSession> {
@@ -73,6 +91,7 @@ pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<Can
         .and_then(|v| v["version"].as_str())
         .map(str::to_string);
 
+    let mut title_custom = None;
     let mut title_ai = None;
     let mut title_summary = None;
 
@@ -82,9 +101,13 @@ pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<Can
     // ALL uuid-bearing records — non-content records (attachment,
     // queue-operation, …) participate in the parent chain even though they
     // never enter the timeline. Anything off the chain is an abandoned branch.
-    let by_uuid: HashMap<&str, &Value> = records
+    // A compaction boundary has no parentUuid (resume stops there). The history
+    // it replaced continues at the record in front of it; logicalParentUuid is
+    // no use, it can name a message Claude re-parented *behind* the boundary.
+    let by_uuid: HashMap<&str, usize> = records
         .iter()
-        .filter_map(|v| v["uuid"].as_str().map(|u| (u, v)))
+        .enumerate()
+        .filter_map(|(i, v)| v["uuid"].as_str().map(|u| (u, i)))
         .collect();
     let leaf_uuid = records
         .iter()
@@ -98,10 +121,19 @@ pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<Can
         if !active.insert(uuid) {
             break; // cycle guard
         }
-        cursor = by_uuid
-            .get(uuid)
-            .and_then(|v| v["parentUuid"].as_str())
-            .filter(|parent| by_uuid.contains_key(parent));
+        let Some(&at) = by_uuid.get(uuid) else { break };
+        cursor = if records[at]["subtype"] == "compact_boundary" {
+            records[..at]
+                .iter()
+                .rev()
+                .filter(|v| v["isSidechain"] != true)
+                .filter_map(|v| v["uuid"].as_str())
+                .find(|uuid| !active.contains(uuid))
+        } else {
+            records[at]["parentUuid"]
+                .as_str()
+                .filter(|parent| by_uuid.contains_key(parent))
+        };
     }
 
     // --- timeline -------------------------------------------------------------
@@ -112,6 +144,11 @@ pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<Can
     for record in &records {
         let kind = record["type"].as_str().unwrap_or("");
         match kind {
+            "custom-title" => {
+                if let Some(t) = record["customTitle"].as_str() {
+                    title_custom = Some(t.to_string());
+                }
+            }
             "ai-title" => {
                 if let Some(t) = record["aiTitle"].as_str() {
                     title_ai = Some(t.to_string());
@@ -177,7 +214,8 @@ pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<Can
         });
     }
 
-    let title = title_ai
+    let title = title_custom
+        .or(title_ai)
         .or(title_summary)
         .or_else(|| first_user_text(&timeline));
 
@@ -221,6 +259,18 @@ fn map_turn(record: &Value) -> Option<Turn> {
     let is_meta = record["isMeta"].as_bool().unwrap_or(false);
 
     let (role, blocks, model, usage) = match kind {
+        // The summary Claude continues from after a compact_boundary.
+        "user" if record["isCompactSummary"] == true => {
+            let summary = map_message_content(&record["message"]["content"])
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (Role::User, vec![Block::Compaction { summary }], None, None)
+        }
         "user" => {
             let blocks = map_message_content(&record["message"]["content"]);
             (Role::User, blocks, None, None)
@@ -242,18 +292,9 @@ fn map_turn(record: &Value) -> Option<Turn> {
         }
         "system" => {
             let subtype = record["subtype"].as_str().unwrap_or("");
-            let block = if subtype == "compact_boundary" {
-                Block::Compaction {
-                    summary: record["compactMetadata"]["trigger"]
-                        .as_str()
-                        .map(|t| format!("compaction ({t})"))
-                        .unwrap_or_else(|| "compaction boundary".to_string()),
-                }
-            } else {
-                Block::Meta {
-                    source_kind: format!("system/{subtype}"),
-                    raw: record.clone(),
-                }
+            let block = Block::Meta {
+                source_kind: format!("system/{subtype}"),
+                raw: record.clone(),
             };
             (Role::System, vec![block], None, None)
         }
@@ -316,6 +357,13 @@ fn map_message_content(content: &Value) -> Vec<Block> {
                 output: item["content"].clone(),
                 is_error: item["is_error"].as_bool().unwrap_or(false),
             },
+            Some("image") if media::image_of(item).is_some() => {
+                let (media_type, data) = media::image_of(item).unwrap_or_default();
+                Block::Image {
+                    media_type: media_type.to_string(),
+                    data: data.to_string(),
+                }
+            }
             other => Block::Meta {
                 source_kind: other.unwrap_or("unknown-block").to_string(),
                 raw: item.clone(),

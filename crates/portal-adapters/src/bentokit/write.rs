@@ -102,12 +102,18 @@ fn payload(session: &CanonicalSession, destination: &MigrationDestination) -> Re
         let mut blocks: Vec<_> = turn
             .blocks
             .iter()
-            .filter(|b| match b {
-                Block::Text { .. } | Block::ToolResult { .. } => true,
-                Block::ToolCall { call_id, .. } => !unanswered.contains(call_id),
-                _ => false,
+            .filter_map(|b| match b {
+                Block::Text { .. } | Block::ToolResult { .. } => Some(b.clone()),
+                Block::ToolCall { call_id, .. } => {
+                    (!unanswered.contains(call_id)).then(|| b.clone())
+                }
+                // The import protocol has no checkpoint block. The summary is
+                // context the conversation continues from, so it goes as text.
+                Block::Compaction { summary } if !summary.trim().is_empty() => Some(Block::Text {
+                    text: summary.clone(),
+                }),
+                _ => None,
             })
-            .cloned()
             .collect();
         if blocks.is_empty() {
             blocks.push(Block::Text {
@@ -228,4 +234,45 @@ pub(super) fn undo(artifact: &SessionArtifact) -> Result<()> {
         Some(&json!({"profile":profile,"conversationId":id,"revision":artifact.revision})),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use portal_core::adapter::{AgentAdapter, SessionLocator};
+
+    #[test]
+    fn checkpoint_summary_is_sent_as_text() {
+        let source = Installation {
+            cli_path: None,
+            version: None,
+            store_root: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fixtures/claude-code/v2.1/store")
+                .display()
+                .to_string(),
+        };
+        let mut session = crate::claude_code::ClaudeCodeAdapter
+            .read_session(
+                &source,
+                &SessionLocator {
+                    native_id: "11111111-1111-1111-1111-111111111111".into(),
+                    store_path: None,
+                },
+            )
+            .unwrap();
+        session.timeline[0].blocks = vec![Block::Compaction {
+            summary: "Earlier work".into(),
+        }];
+        let destination = MigrationDestination {
+            profile: "nova".into(),
+            project_id: None,
+            endpoint: None,
+            operation_id: None,
+        };
+        let request = payload(&session, &destination).unwrap();
+        assert_eq!(
+            request["messages"][0]["blocks"],
+            json!([{"kind": "text", "text": "Earlier work"}])
+        );
+    }
 }

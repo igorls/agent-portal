@@ -28,6 +28,9 @@ use portal_core::util::paths::{cli_version, find_cli, label_from_cwd, normalize_
 
 pub const ID: &str = "codex";
 
+/// `session_meta.originator` of rollouts this app writes.
+pub(crate) const PORTAL_ORIGINATOR: &str = "agent_portal";
+
 pub struct CodexAdapter;
 
 impl AgentAdapter for CodexAdapter {
@@ -55,6 +58,10 @@ impl AgentAdapter for CodexAdapter {
                 "Titles come from ~/.codex/session_index.jsonl".to_string(),
             ],
         }
+    }
+
+    fn holds_images(&self) -> bool {
+        true
     }
 
     fn detect(&self, env: &HostEnv) -> Option<Installation> {

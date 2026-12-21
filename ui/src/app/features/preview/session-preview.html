@@ -205,7 +205,29 @@
                       </div>
                     }
                     @case ('compaction') {
-                      <div class="b-compaction">— {{ block.summary }} —</div>
+                      <div class="b-compaction">— context compacted —</div>
+                      @if (block.summary.trim()) {
+                        <div class="fold-block">
+                          <button
+                            type="button"
+                            class="fold"
+                            (click)="toggleExpanded(blockKey(turn, bi))"
+                            [attr.aria-expanded]="isExpanded(blockKey(turn, bi))"
+                          >
+                            summary the agent continued from
+                          </button>
+                          @if (isExpanded(blockKey(turn, bi))) {
+                            <pre>{{ block.summary }}</pre>
+                          }
+                        </div>
+                      }
+                    }
+                    @case ('image') {
+                      <img
+                        class="b-image"
+                        [src]="'data:' + block.media_type + ';base64,' + block.data"
+                        alt="Image attached to this message"
+                      />
                     }
                     @case ('meta') {
                       @if (showMeta()) {

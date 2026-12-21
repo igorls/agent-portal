@@ -7,8 +7,10 @@
 //! - user/assistant text -> `response_item` message records
 //! - ToolCall/ToolResult -> `function_call`/`function_call_output` paired by
 //!   the source call_id (any string is accepted)
-//! - thinking, compaction, and meta blocks are dropped (declared in
-//!   plan_write; Codex reasoning is provider-encrypted and cannot be forged)
+//! - images -> `input_image` items, in messages and in tool outputs
+//! - a compaction checkpoint becomes a user message holding its summary
+//! - thinking and meta blocks are dropped (declared in plan_write; Codex
+//!   reasoning is provider-encrypted and cannot be forged)
 //! - unanswered tool calls are dropped so pairing stays coherent
 
 use std::collections::HashSet;
@@ -22,10 +24,35 @@ use portal_core::error::{PortalError, Result};
 use portal_core::ir::{
     tool_args_text, tool_output_text, Block, CanonicalSession, LossCode, LossNote, Role,
 };
+use portal_core::media;
 use portal_core::migration::types::{
     ArtifactKind, WriteOptions, WritePlan, WrittenArtifact, WrittenSession,
 };
 use portal_core::util::paths::{atomic_write, quick_hash};
+
+use super::PORTAL_ORIGINATOR;
+
+/// Outputs stay plain strings (what every Codex version accepts) unless they
+/// hold images.
+fn output_payload(output: &Value) -> Value {
+    match media::content_parts(output) {
+        Some(parts) if parts.iter().any(|p| media::image_of(p).is_some()) => parts
+            .iter()
+            .map(|p| match media::image_of(p) {
+                Some((media_type, data)) => image_item(media_type, data),
+                None => json!({ "type": "input_text", "text": p["text"] }),
+            })
+            .collect(),
+        _ => Value::String(tool_output_text(output)),
+    }
+}
+
+fn image_item(media_type: &str, data: &str) -> Value {
+    json!({
+        "type": "input_image",
+        "image_url": format!("data:{media_type};base64,{data}"),
+    })
+}
 
 pub fn plan_write(inst: &Installation, session: &CanonicalSession) -> Result<WritePlan> {
     let mut losses = Vec::new();
@@ -39,7 +66,7 @@ pub fn plan_write(inst: &Installation, session: &CanonicalSession) -> Result<Wri
         for block in &turn.blocks {
             match block {
                 Block::Thinking { .. } => thinking += 1,
-                Block::Compaction { .. } | Block::Meta { .. } => skipped += 1,
+                Block::Meta { .. } => skipped += 1,
                 _ => {}
             }
         }
@@ -56,7 +83,7 @@ pub fn plan_write(inst: &Installation, session: &CanonicalSession) -> Result<Wri
     if skipped > 0 {
         losses.push(LossNote {
             code: LossCode::ContentSkipped,
-            detail: format!("{skipped} meta/compaction block(s) skipped"),
+            detail: format!("{skipped} meta block(s) skipped"),
             turn_id: None,
         });
     }
@@ -130,7 +157,7 @@ pub fn write_session(
                 "session_id": id,
                 "timestamp": now_iso,
                 "cwd": session.workspace.cwd,
-                "originator": "agent_portal",
+                "originator": PORTAL_ORIGINATOR,
                 "cli_version": cli_semver(inst),
                 "source": "cli",
                 "model_provider": "openai"
@@ -161,8 +188,13 @@ pub fn write_session(
 
         let mut text_buffer: Vec<&str> = Vec::new();
         let flush = |lines: &mut Vec<String>, buffer: &mut Vec<&str>| {
-            let joined = buffer.join("\n\n");
-            if !joined.trim().is_empty() {
+            // One part per text, so the blocks come back apart when re-read.
+            let content: Vec<Value> = buffer
+                .iter()
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| json!({"type": text_kind, "text": text}))
+                .collect();
+            if !content.is_empty() {
                 lines.push(
                     json!({
                         "timestamp": ts,
@@ -170,7 +202,7 @@ pub fn write_session(
                         "payload": {
                             "type": "message",
                             "role": role,
-                            "content": [{"type": text_kind, "text": joined}]
+                            "content": content
                         }
                     })
                     .to_string(),
@@ -210,7 +242,6 @@ pub fn write_session(
                     call_id, output, ..
                 } => {
                     flush(&mut lines, &mut text_buffer);
-                    let output_string = tool_output_text(output);
                     push(
                         &mut lines,
                         json!({
@@ -219,12 +250,28 @@ pub fn write_session(
                             "payload": {
                                 "type": "function_call_output",
                                 "call_id": call_id,
-                                "output": output_string
+                                "output": output_payload(output)
                             }
                         }),
                     );
                 }
-                Block::Thinking { .. } | Block::Compaction { .. } | Block::Meta { .. } => {}
+                Block::Compaction { summary } => text_buffer.push(summary),
+                Block::Image { media_type, data } if turn.role != Role::Assistant => {
+                    flush(&mut lines, &mut text_buffer);
+                    push(
+                        &mut lines,
+                        json!({
+                            "timestamp": ts,
+                            "type": "response_item",
+                            "payload": {
+                                "type": "message",
+                                "role": role,
+                                "content": [image_item(media_type, data)]
+                            }
+                        }),
+                    );
+                }
+                Block::Image { .. } | Block::Thinking { .. } | Block::Meta { .. } => {}
             }
         }
         flush(&mut lines, &mut text_buffer);

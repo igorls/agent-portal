@@ -123,12 +123,12 @@
               </div>
               <div class="stat" [class.warn]="oversized()">
                 <span class="n">≈{{ fmtTokens(r.estimatedTokens) }}</span
-                ><span class="l">tokens</span>
+                ><span class="l">tokens to load</span>
               </div>
-              @if (r.kind === 'compacted_native') {
+              @if (r.originalEstimatedTokens > r.estimatedTokens) {
                 <div class="stat">
-                  <span class="n">from ≈{{ fmtTokens(r.originalEstimatedTokens) }}</span
-                  ><span class="l">before compaction</span>
+                  <span class="n">of ≈{{ fmtTokens(r.originalEstimatedTokens) }}</span
+                  ><span class="l">in full transcript</span>
                 </div>
               }
               <div class="stat">
@@ -150,7 +150,7 @@
             </div>
 
             @if (r.predictedLosses.length > 0) {
-              <h3>Will not transfer</h3>
+              <h3>Changed or left behind</h3>
               <ul class="losses">
                 @for (loss of r.predictedLosses; track $index) {
                   <li>
@@ -212,6 +212,9 @@
               <div>
                 <div class="verify-grade">Verified: {{ v.grade }}</div>
                 <div class="verify-sub">{{ v.comparedBlocks }} content blocks matched</div>
+                @for (d of v.diffs; track $index) {
+                  <div class="verify-sub">{{ d }}</div>
+                }
               </div>
             </div>
           } @else {

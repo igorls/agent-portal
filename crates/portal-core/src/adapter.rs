@@ -104,6 +104,24 @@ pub trait AgentAdapter: Send + Sync {
         self.resume_command(inst, native_id, cwd)
     }
 
+    /// Whether this agent, on resume, loads only what follows the last
+    /// compaction checkpoint. Writers for such agents keep the full history in
+    /// the file; for the rest the engine leaves compacted-away history behind.
+    fn resumes_from_compaction(&self) -> bool {
+        false
+    }
+
+    /// Whether this agent's store can hold inline images. For the rest the
+    /// engine replaces them with text labels before writing.
+    fn holds_images(&self) -> bool {
+        false
+    }
+
+    /// Average characters per token for this agent's models.
+    fn chars_per_token(&self) -> f32 {
+        4.0
+    }
+
     /// Detect installation: CLI on PATH and/or store dir present. Either
     /// alone counts (a store can outlive an uninstalled CLI).
     fn detect(&self, env: &HostEnv) -> Option<Installation>;

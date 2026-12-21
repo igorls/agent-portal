@@ -19,3 +19,5 @@ ureq = { version = "2", features = ["json"] }
 # ever writes to the app's own data dir, never an agent's store.
 rusqlite = { version = "0.32", features = ["bundled"] }
 sysinfo = "0.33"
+# Reads image headers out of the inline base64 agents store in transcripts.
+base64 = "0.22"

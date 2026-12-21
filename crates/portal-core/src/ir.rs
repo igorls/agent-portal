@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
+use crate::media;
+
 pub const IR_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -101,6 +103,13 @@ pub enum Block {
         /// unavailable, transfer is impossible, and a LossNote records it.
         encrypted: bool,
     },
+    /// An inline image in a message (images inside tool results stay in
+    /// `ToolResult::output`, see [`crate::media`]).
+    Image {
+        media_type: String,
+        /// Base64, without a `data:` prefix.
+        data: String,
+    },
     ToolCall {
         call_id: String,
         name: String,
@@ -108,10 +117,14 @@ pub enum Block {
     },
     ToolResult {
         call_id: String,
+        /// A string, structured JSON, or canonical content parts
+        /// ([`crate::media::content_parts`]).
         output: Value,
         is_error: bool,
     },
-    /// Compaction boundary / conversation summary checkpoint.
+    /// Compaction checkpoint: the source agent replaced everything before this
+    /// point with `summary`. Empty when the store holds no readable summary
+    /// (Codex encrypts its own).
     Compaction {
         summary: String,
     },
@@ -133,6 +146,9 @@ pub enum Attachment {
         file: String,
         size_bytes: Option<u64>,
     },
+    /// A file the harness itself recorded as changed during the session. More
+    /// reliable than guessing paths out of tool arguments.
+    ChangedFile { path: String, changes: u32 },
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS)]
@@ -178,6 +194,13 @@ pub enum LossCode {
     /// Tool call had no result (session interrupted mid-call); dropped so the
     /// written session satisfies the pairing invariant.
     InterruptedToolCall,
+    /// The source agent's own compaction summary is unreadable, so the portal
+    /// rebuilt the checkpoint from the transcript.
+    CheckpointRebuilt,
+    /// History the source agent had already compacted away stays in the source.
+    CompactedHistory,
+    /// Images replaced by a text label.
+    ImagesOmitted,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -202,7 +225,20 @@ pub enum Fidelity {
 /// differently (a raw string, or structured JSON), and writers flatten them to
 /// a string for target stores. Using this everywhere — readers, writers, and
 /// verification — keeps a result's identity stable across a migration.
+///
+/// Content parts flatten to their text, with images reduced to a short label.
 pub fn tool_output_text(value: &Value) -> String {
+    if let Some(parts) = media::content_parts(value) {
+        return parts
+            .iter()
+            .map(|p| match media::image_of(p) {
+                Some((media_type, data)) => media::label(media_type, data),
+                None => p["text"].as_str().unwrap_or("").to_string(),
+            })
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     match value {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
@@ -284,10 +320,30 @@ impl CanonicalSession {
         calls.into_vec()
     }
 
-    /// Strip raw passthrough payloads (before sending across IPC).
+    /// Index of the turn holding the most recent compaction checkpoint.
+    pub fn last_compaction(&self) -> Option<usize> {
+        self.timeline.iter().rposition(|t| {
+            t.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Compaction { .. }))
+        })
+    }
+
+    /// Strip raw passthrough payloads and tool-output images (before sending
+    /// across IPC). A visual session carries hundreds of megabytes of those;
+    /// images in messages are few and stay.
     pub fn without_raw(mut self) -> Self {
         for turn in &mut self.timeline {
             turn.raw = None;
+            for block in &mut turn.blocks {
+                if let Block::ToolResult { output, .. } = block {
+                    let has_image = media::content_parts(output)
+                        .is_some_and(|parts| parts.iter().any(|p| media::image_of(p).is_some()));
+                    if has_image {
+                        *output = Value::String(tool_output_text(output));
+                    }
+                }
+            }
         }
         self
     }

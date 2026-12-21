@@ -339,6 +339,13 @@ fn emit_chat_history(session: &CanonicalSession) -> (Vec<Value>, Vec<LossNote>) 
                                 "content": tool_output_text(output),
                             }));
                         }
+                        // The source's own summary of what came before.
+                        Block::Compaction { summary } if !summary.trim().is_empty() => {
+                            records.push(json!({
+                                "type": "user",
+                                "content": [{ "type": "text", "text": summary }],
+                            }));
+                        }
                         Block::Thinking { .. } => thinking_dropped += 1,
                         _ => {}
                     }
@@ -394,7 +401,7 @@ fn emit_chat_history(session: &CanonicalSession) -> (Vec<Value>, Vec<LossNote>) 
                         Block::Compaction { summary } => {
                             texts.push(format!("[compacted] {summary}"));
                         }
-                        Block::Meta { .. } => {}
+                        Block::Image { .. } | Block::Meta { .. } => {}
                     }
                 }
                 flush_assistant(

@@ -50,7 +50,7 @@ impl AgentAdapter for ClaudeCodeAdapter {
             watch: true,
             launch_resume: true,
             launch_new: true,
-            context_tokens: Some(200_000), // Opus / default; Sonnet 1M fits more
+            context_tokens: Some(1_000_000), // every current model
             write_confidence: Some("High".to_string()),
             version_range_tested: "2.0–2.1.x".to_string(),
             notes: vec![
@@ -59,6 +59,19 @@ impl AgentAdapter for ClaudeCodeAdapter {
                 "Subagent sidechains are recorded but not converted".to_string(),
             ],
         }
+    }
+
+    fn resumes_from_compaction(&self) -> bool {
+        true
+    }
+
+    fn holds_images(&self) -> bool {
+        true
+    }
+
+    /// The tokenizer introduced with Opus 4.7 averages 2.5M characters per 1M.
+    fn chars_per_token(&self) -> f32 {
+        2.5
     }
 
     fn detect(&self, env: &HostEnv) -> Option<Installation> {

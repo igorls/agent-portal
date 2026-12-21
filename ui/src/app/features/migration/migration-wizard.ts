@@ -48,6 +48,7 @@ export class MigrationWizard {
     return [
       { label: 'text', value: c.text },
       { label: 'thinking', value: c.thinking },
+      { label: 'images', value: c.images },
       { label: 'tool calls', value: c.toolCalls },
       { label: 'tool results', value: c.toolResults },
       { label: 'compaction', value: c.compaction },

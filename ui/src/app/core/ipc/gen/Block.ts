@@ -6,4 +6,13 @@ export type Block = { "kind": "text", text: string, } | { "kind": "thinking", te
  * Provider-encrypted reasoning (e.g. Codex Fernet blobs): content is
  * unavailable, transfer is impossible, and a LossNote records it.
  */
-encrypted: boolean, } | { "kind": "tool_call", call_id: string, name: string, arguments: JsonValue, } | { "kind": "tool_result", call_id: string, output: JsonValue, is_error: boolean, } | { "kind": "compaction", summary: string, } | { "kind": "meta", source_kind: string, raw: JsonValue, };
+encrypted: boolean, } | { "kind": "image", media_type: string, 
+/**
+ * Base64, without a `data:` prefix.
+ */
+data: string, } | { "kind": "tool_call", call_id: string, name: string, arguments: JsonValue, } | { "kind": "tool_result", call_id: string, 
+/**
+ * A string, structured JSON, or canonical content parts
+ * ([`crate::media::content_parts`]).
+ */
+output: JsonValue, is_error: boolean, } | { "kind": "compaction", summary: string, } | { "kind": "meta", source_kind: string, raw: JsonValue, };
