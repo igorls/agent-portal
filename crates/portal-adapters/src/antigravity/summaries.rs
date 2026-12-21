@@ -1,9 +1,15 @@
 //! Antigravity enumeration index: conversation_id -> {title, workspace}.
 //!
-//! Two plaintext sources feed it — the IDE's `agyhub_summaries_proto.pb`
-//! (a protobuf) and the CLI's `conversation_summaries.db` (SQLite). Both carry
-//! title + workspace uri + timestamp per conversation. Legacy conversations
-//! with no summary fall back to file mtime + an id-derived title.
+//! Three plaintext sources feed it:
+//! - the IDE protobuf `antigravity/agyhub_summaries_proto.pb`
+//! - the IDE SQLite `antigravity/conversation_summaries.db` (parent + depth)
+//! - the CLI SQLite `antigravity-cli/conversation_summaries.db`
+//!
+//! `parent_conversation_id` is `NOT NULL DEFAULT ''`. An absent parent is the
+//! empty string, never NULL. Only a non-empty parent, or `nesting_depth > 0`,
+//! marks a child trajectory (swarm worktrees and subagent worktrees). A SQLite
+//! row is authoritative over the protobuf role heuristic, and a blank parent
+//! in either database does not hide a top-level conversation.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -38,13 +44,47 @@ pub fn build_index(gemini: &Path) -> Index {
         &gemini.join("antigravity").join("agyhub_summaries_proto.pb"),
         &mut index,
     );
-    parse_cli_db(
+
+    // CLI first, then the IDE database, so IDE metadata wins when both have a
+    // row. A child flag in either database sticks: a blank CLI parent must not
+    // un-hide a swarm or subagent trajectory the IDE database recorded, and a
+    // blank parent must not hide a top-level IDE conversation.
+    let cli_rows = read_summary_db(
         &gemini
             .join("antigravity-cli")
             .join("conversation_summaries.db"),
-        &mut index,
     );
+    let ide_rows = read_summary_db(&gemini.join("antigravity").join("conversation_summaries.db"));
+    let mut sqlite: HashMap<String, Summary> = HashMap::new();
+    for (id, summary) in cli_rows {
+        sqlite.insert(id, summary);
+    }
+    for (id, summary) in ide_rows {
+        match sqlite.remove(&id) {
+            Some(cli) => {
+                sqlite.insert(id, prefer_summary(summary, cli));
+            }
+            None => {
+                sqlite.insert(id, summary);
+            }
+        }
+    }
+    for (id, summary) in sqlite {
+        // SQLite parent/depth replaces the protobuf role heuristic.
+        index.insert(id, summary);
+    }
     index
+}
+
+/// IDE fields win; CLI fills gaps. A child recorded by either source stays hidden.
+fn prefer_summary(ide: Summary, cli: Summary) -> Summary {
+    Summary {
+        title: ide.title.or(cli.title),
+        workspace: ide.workspace.or(cli.workspace),
+        updated_ms: ide.updated_ms.or(cli.updated_ms),
+        step_count: ide.step_count.or(cli.step_count),
+        is_subagent: ide.is_subagent || cli.is_subagent,
+    }
 }
 
 /// The IDE protobuf: a flat list of conversation entries. Each entry
@@ -99,18 +139,18 @@ fn parse_ide_pb(path: &Path, index: &mut Index) {
     }
 }
 
-fn parse_cli_db(path: &Path, index: &mut Index) {
+fn read_summary_db(path: &Path) -> Vec<(String, Summary)> {
     if !path.is_file() {
-        return;
+        return Vec::new();
     }
     let Ok(conn) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-        return;
+        return Vec::new();
     };
     conn.busy_timeout(std::time::Duration::from_secs(2)).ok();
     let Ok(mut stmt) = conn.prepare(
         "SELECT conversation_id, title, workspace_uris, last_modified_time, step_count, parent_conversation_id, nesting_depth FROM conversation_summaries",
     ) else {
-        return;
+        return Vec::new();
     };
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -123,7 +163,10 @@ fn parse_cli_db(path: &Path, index: &mut Index) {
             r.get::<_, Option<i64>>(6).unwrap_or(None),
         ))
     });
-    let Ok(rows) = rows else { return };
+    let Ok(rows) = rows else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
     for row in rows.flatten() {
         let (id, title, ws, modified, steps, parent, depth) = row;
         // workspace_uris may be a JSON array of uris; take the first file:/// one
@@ -131,17 +174,28 @@ fn parse_cli_db(path: &Path, index: &mut Index) {
             .as_deref()
             .and_then(first_workspace_uri)
             .and_then(|u| file_uri_to_path(&u));
-        index.insert(
+        out.push((
             id,
             Summary {
                 title: title.filter(|t| !t.is_empty()),
                 workspace,
                 updated_ms: modified,
                 step_count: steps.map(|s| s as u32),
-                is_subagent: parent.is_some() || depth.unwrap_or(0) > 0,
+                is_subagent: summary_is_child(parent.as_deref(), depth),
             },
-        );
+        ));
     }
+    out
+}
+
+/// A child trajectory has a real parent id or a positive nesting depth.
+///
+/// The column is `NOT NULL DEFAULT ''`, so rusqlite yields `Some("")` for an
+/// absent parent. `Option::is_some` is true for that empty string and must
+/// not be used here.
+fn summary_is_child(parent: Option<&str>, depth: Option<i64>) -> bool {
+    let has_parent = parent.is_some_and(|value| !value.trim().is_empty());
+    has_parent || depth.unwrap_or(0) > 0
 }
 
 fn first_workspace_uri(raw: &str) -> Option<String> {

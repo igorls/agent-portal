@@ -145,7 +145,10 @@ pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<Can
         let kind = record["type"].as_str().unwrap_or("");
         match kind {
             "custom-title" => {
-                if let Some(t) = record["customTitle"].as_str() {
+                if let Some(t) = record["customTitle"]
+                    .as_str()
+                    .filter(|t| !t.trim().is_empty())
+                {
                     title_custom = Some(t.to_string());
                 }
             }

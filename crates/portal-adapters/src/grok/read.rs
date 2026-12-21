@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
@@ -11,13 +12,14 @@ use portal_core::ir::{
     Block, CanonicalSession, Fidelity, LossCode, LossNote, Role, SessionIdentity, Turn,
     UsageTotals, Workspace, IR_VERSION,
 };
-use portal_core::util::paths::{label_from_cwd, normalize_cwd};
+use portal_core::util::paths::{label_from_cwd, normalize_cwd, project_workspace};
 
 use super::ID;
 
 pub fn snapshot(inst: &Installation) -> Result<Vec<(ProjectRef, Vec<SessionSummary>)>> {
     let root = PathBuf::from(&inst.store_root);
     let mut projects = Vec::new();
+    let mut collected = Vec::new();
     let entries = match std::fs::read_dir(&root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(projects),
@@ -31,7 +33,6 @@ pub fn snapshot(inst: &Installation) -> Result<Vec<(ProjectRef, Vec<SessionSumma
         }
         let key = entry.file_name().to_string_lossy().to_string();
         let decoded_cwd = percent_decode(&key);
-        let mut sessions = Vec::new();
 
         let Ok(session_entries) = std::fs::read_dir(&project_dir) else {
             continue;
@@ -45,25 +46,59 @@ pub fn snapshot(inst: &Installation) -> Result<Vec<(ProjectRef, Vec<SessionSumma
             if uuid::Uuid::parse_str(&native_id).is_err() {
                 continue;
             }
-            if let Some(summary) = summarize(&session_dir, &key, &decoded_cwd, &native_id) {
-                sessions.push(summary);
+            if let Some((summary, group_cwd)) =
+                summarize(&session_dir, &key, &decoded_cwd, &native_id)
+            {
+                collected.push((key.clone(), summary, group_cwd));
             }
         }
-
-        if sessions.is_empty() {
-            continue;
-        }
-        sessions.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
-        let cwd = sessions
-            .iter()
-            .find_map(|session| session.cwd.clone())
-            .or_else(|| (!decoded_cwd.is_empty()).then_some(decoded_cwd));
-        let label = cwd
-            .as_deref()
-            .map(label_from_cwd)
-            .unwrap_or_else(|| key.clone());
-        projects.push((ProjectRef { key, cwd, label }, sessions));
     }
+
+    let mut buckets: HashMap<String, (ProjectRef, Vec<SessionSummary>)> = HashMap::new();
+    for (folder_key, mut summary, group_cwd) in collected {
+        let group_key = normalize_cwd(&group_cwd);
+        let owns_repo = summary
+            .cwd
+            .as_deref()
+            .is_some_and(|cwd| normalize_cwd(cwd) == group_key);
+        summary.project_key = if owns_repo {
+            folder_key.clone()
+        } else {
+            group_key.clone()
+        };
+        let entry = buckets.entry(group_key.clone()).or_insert_with(|| {
+            let key = if owns_repo {
+                folder_key.clone()
+            } else {
+                group_key.clone()
+            };
+            let cwd = if owns_repo {
+                summary.cwd.clone()
+            } else {
+                Some(group_cwd.clone())
+            };
+            let label = cwd
+                .as_deref()
+                .map(label_from_cwd)
+                .unwrap_or_else(|| key.clone());
+            (ProjectRef { key, cwd, label }, Vec::new())
+        });
+        if owns_repo {
+            entry.0.key = folder_key.clone();
+            if summary.cwd.is_some() {
+                entry.0.cwd = summary.cwd.clone();
+                entry.0.label = label_from_cwd(entry.0.cwd.as_deref().unwrap_or(""));
+            }
+        }
+        summary.project_key = entry.0.key.clone();
+        entry.1.push(summary);
+    }
+    for sessions in buckets.values_mut() {
+        sessions
+            .1
+            .sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+    }
+    projects.extend(buckets.into_values());
     Ok(projects)
 }
 
@@ -72,7 +107,7 @@ fn summarize(
     project_key: &str,
     decoded_cwd: &str,
     native_id: &str,
-) -> Option<SessionSummary> {
+) -> Option<(SessionSummary, String)> {
     let summary_path = session_dir.join("summary.json");
     let raw = std::fs::read_to_string(&summary_path).ok()?;
     let value: Value = serde_json::from_str(&raw).ok()?;
@@ -82,8 +117,24 @@ fn summarize(
     if value["chat_format_version"].as_u64() != Some(1) {
         return None;
     }
+    // headless is how `grok -p` starts a session. It is not a subagent.
+    if matches!(
+        value["session_kind"].as_str(),
+        Some("subagent") | Some("subagent_resume") | Some("subagent_fork")
+    ) {
+        return None;
+    }
 
     let cwd = summary_cwd(&value).unwrap_or(decoded_cwd).to_string();
+    let group_cwd = if value["session_kind"].as_str() == Some("worktree") {
+        value["source_workspace_dir"]
+            .as_str()
+            .filter(|dir| !dir.is_empty())
+            .map(str::to_string)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| project_workspace(&cwd));
     let title = summary_title(&value).map(str::to_string);
     let created_at = parse_timestamp(&value["created_at"]);
     let updated_at = parse_timestamp(&value["last_active_at"])
@@ -102,7 +153,7 @@ fn summarize(
         .and_then(|modified| modified.elapsed().ok())
         .is_some_and(|elapsed| elapsed.as_secs() < 120);
 
-    Some(SessionSummary {
+    let summary = SessionSummary {
         agent_id: ID.into(),
         native_id: native_id.into(),
         project_key: project_key.into(),
@@ -119,7 +170,8 @@ fn summarize(
         size_bytes,
         store_path: session_dir.display().to_string(),
         maybe_live,
-    })
+    };
+    Some((summary, group_cwd))
 }
 
 pub fn read_session(inst: &Installation, locator: &SessionLocator) -> Result<CanonicalSession> {
