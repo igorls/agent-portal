@@ -9,6 +9,8 @@ import type { DryRunReport } from './gen/DryRunReport';
 import type { Health } from './gen/Health';
 import type { LedgerEntry } from './gen/LedgerEntry';
 import type { MigrationResult } from './gen/MigrationResult';
+import type { ModelLaneConfig } from './gen/ModelLaneConfig';
+import type { ModelLaneProbe } from './gen/ModelLaneProbe';
 import type { NamingReport } from './gen/NamingReport';
 import type { OllamaStatus } from './gen/OllamaStatus';
 import type { UndoReport } from './gen/UndoReport';
@@ -61,6 +63,10 @@ export class PortalCommands {
 
   pullOllamaModel(model: string): Promise<OllamaStatus> {
     return this.tauri.invoke<OllamaStatus>('pull_ollama_model', { model });
+  }
+
+  probeModelLane(lane: ModelLaneConfig): Promise<ModelLaneProbe> {
+    return this.tauri.invoke<ModelLaneProbe>('probe_model_lane', { lane });
   }
 
   getSettings(): Promise<AppSettings> {

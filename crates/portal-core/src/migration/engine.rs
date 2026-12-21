@@ -17,25 +17,15 @@ use crate::migration::types::{
     ArtifactKind, BlockCensus, DryRunReport, MigrationDestination, MigrationKind, MigrationResult,
     UndoReport, VerifyGrade, WriteOptions, WrittenArtifact,
 };
-use crate::migration::{brief, compact, ollama, verify};
+use crate::migration::{brief, client, compact, verify};
+use crate::settings::ModelLaneConfig;
 use crate::util::paths::{atomic_write, quick_hash};
 
-/// Whether and how to run the optional local-LLM enrichment of a brief.
-#[derive(Debug, Clone)]
+/// Whether and how to run the optional model enrichment of a brief.
+#[derive(Debug, Clone, Default)]
 pub struct BriefConfig {
     pub enhance: bool,
-    pub base_url: String,
-    pub model: String,
-}
-
-impl Default for BriefConfig {
-    fn default() -> Self {
-        Self {
-            enhance: false,
-            base_url: ollama::DEFAULT_BASE_URL.to_string(),
-            model: ollama::DEFAULT_MODEL.to_string(),
-        }
-    }
+    pub lane: ModelLaneConfig,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -204,8 +194,7 @@ pub fn plan_with_destination(
             let prefix = compact::split_index(&session, keep_turns);
             keep_turns = session.timeline.len() - prefix;
             let deterministic = compact::deterministic_summary(&session, prefix);
-            let summary = ollama::compact(&brief_cfg.base_url, &brief_cfg.model, &deterministic)
-                .unwrap_or(deterministic);
+            let summary = client::compact(&brief_cfg.lane, &deterministic).unwrap_or(deterministic);
             session = compact::compact_session(session, keep_turns, summary);
         }
     }
@@ -272,7 +261,7 @@ pub fn plan_with_destination(
             let facts = brief::extract_facts(&session);
             let deterministic = brief::render(&facts);
             let (text, enhanced) = if brief_cfg.enhance {
-                match ollama::enrich(&brief_cfg.base_url, &brief_cfg.model, &deterministic) {
+                match client::enrich(&brief_cfg.lane, &deterministic) {
                     Some(polished) => (polished, true),
                     None => (deterministic, false),
                 }

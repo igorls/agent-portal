@@ -38,7 +38,8 @@ export class MigrationWizard {
   protected readonly targetProject = signal('');
   protected readonly targetEndpoint = signal('ws://localhost:10001/api/ws');
 
-  protected readonly ollama = signal<OllamaStatus | null>(null);
+  protected readonly handoffModel = signal<string>('');
+  protected readonly handoffAvailable = signal<boolean>(false);
   protected readonly enhance = signal(false);
 
   protected readonly censusRows = computed(() => {
@@ -95,15 +96,20 @@ export class MigrationWizard {
       }
       return;
     }
-    // Probe Ollama in the background so the brief toggle can appear.
+    // Probe handoff model lane in the background so the brief toggle can appear.
     this.commands
-      .checkOllama()
-      .then((s) => {
-        this.ollama.set(s);
-        // Default the enhance toggle on when the default model is present.
-        this.enhance.set(s.defaultPresent);
+      .getSettings()
+      .then(async (settings) => {
+        this.handoffModel.set(settings.handoffLane.model || settings.ollamaModel);
+        const probe = await this.commands.probeModelLane(settings.handoffLane);
+        const ready = probe.available && probe.modelPresent;
+        this.handoffAvailable.set(ready);
+        this.enhance.set(ready);
       })
-      .catch(() => this.ollama.set(null));
+      .catch(() => {
+        this.handoffAvailable.set(false);
+        this.enhance.set(false);
+      });
 
     // Skip the mode step when only one path is feasible.
     if (req.native && !req.brief) {

@@ -166,17 +166,17 @@
           } @else {
             <div class="brief-toolbar">
               <span class="badge brief">brief</span>
-              @if (ollama()?.defaultPresent) {
+              @if (handoffAvailable()) {
                 <label class="enhance">
                   <input type="checkbox" [checked]="enhance()" (change)="toggleEnhance()" />
-                  polish with local model
-                  <span class="model mono">{{ ollama()?.defaultModel }}</span>
+                  polish with handoff model
+                  <span class="model mono">{{ handoffModel() }}</span>
                   @if (r.briefEnhanced) {
                     <span class="on-tag">on</span>
                   }
                 </label>
               } @else {
-                <span class="no-ollama">Ollama not detected — deterministic brief</span>
+                <span class="no-ollama">Handoff model unavailable — deterministic brief</span>
               }
             </div>
 

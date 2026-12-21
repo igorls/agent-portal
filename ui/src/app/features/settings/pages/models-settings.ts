@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import type { ModelProviderKind } from '../../../core/ipc/gen/ModelProviderKind';
 import type { ModelRecommendation } from '../../../core/ipc/gen/ModelRecommendation';
 import { SettingsStore } from '../../../core/state/settings.store';
 
@@ -11,27 +12,106 @@ import { SettingsStore } from '../../../core/state/settings.store';
 export class ModelsSettings {
   protected readonly store = inject(SettingsStore);
 
-  protected onHostInput(value: string): void {
-    this.store.patch({ ollamaHost: value });
+  protected onNamingProviderChange(provider: ModelProviderKind): void {
+    const cur = this.store.settings().namingLane;
+    const defaultUrl =
+      provider === 'ollama' ? 'http://localhost:11434' : 'http://localhost:1234/v1';
+    const defaultModel = provider === 'ollama' ? 'qwen3.5:0.8b' : '';
+    const baseUrl =
+      cur.baseUrl &&
+      cur.baseUrl !== 'http://localhost:11434' &&
+      cur.baseUrl !== 'http://localhost:1234/v1'
+        ? cur.baseUrl
+        : defaultUrl;
+    const model = cur.model ? cur.model : defaultModel;
+    this.store.patch({
+      namingLane: { ...cur, provider, baseUrl, model },
+      ollamaNamingModel: model,
+    });
+    void this.store.probeNaming();
   }
 
-  protected onNamingInput(value: string): void {
-    this.store.patch({ ollamaNamingModel: value });
+  protected onNamingHostInput(baseUrl: string): void {
+    const cur = this.store.settings().namingLane;
+    this.store.patch({ namingLane: { ...cur, baseUrl } });
   }
 
-  protected onHandoffInput(value: string): void {
-    this.store.patch({ ollamaModel: value });
+  protected onNamingModelInput(model: string): void {
+    const cur = this.store.settings().namingLane;
+    this.store.patch({
+      namingLane: { ...cur, model },
+      ollamaNamingModel: model,
+    });
+  }
+
+  protected onNamingApiKeyInput(apiKey: string): void {
+    const cur = this.store.settings().namingLane;
+    this.store.patch({
+      namingLane: { ...cur, apiKey: apiKey.trim() ? apiKey : null },
+    });
+  }
+
+  protected onHandoffProviderChange(provider: ModelProviderKind): void {
+    const cur = this.store.settings().handoffLane;
+    const defaultUrl =
+      provider === 'ollama' ? 'http://localhost:11434' : 'http://localhost:1234/v1';
+    const defaultModel = provider === 'ollama' ? 'gemma4:12b' : '';
+    const baseUrl =
+      cur.baseUrl &&
+      cur.baseUrl !== 'http://localhost:11434' &&
+      cur.baseUrl !== 'http://localhost:1234/v1'
+        ? cur.baseUrl
+        : defaultUrl;
+    const model = cur.model ? cur.model : defaultModel;
+    this.store.patch({
+      handoffLane: { ...cur, provider, baseUrl, model },
+      ollamaModel: model,
+    });
+    void this.store.probeHandoff();
+  }
+
+  protected onHandoffHostInput(baseUrl: string): void {
+    const cur = this.store.settings().handoffLane;
+    this.store.patch({ handoffLane: { ...cur, baseUrl } });
+  }
+
+  protected onHandoffModelInput(model: string): void {
+    const cur = this.store.settings().handoffLane;
+    this.store.patch({
+      handoffLane: { ...cur, model },
+      ollamaModel: model,
+    });
+  }
+
+  protected onHandoffApiKeyInput(apiKey: string): void {
+    const cur = this.store.settings().handoffLane;
+    this.store.patch({
+      handoffLane: { ...cur, apiKey: apiKey.trim() ? apiKey : null },
+    });
   }
 
   protected selectNaming(model: string): void {
-    this.store.patch({ ollamaNamingModel: model });
+    const cur = this.store.settings().namingLane;
+    this.store.patch({
+      ollamaNamingModel: model,
+      namingLane: { ...cur, model },
+    });
+    void this.store.probeNaming();
+  }
+
+  protected probeNaming(): void {
+    void this.store.probeNaming();
+  }
+
+  protected probeHandoff(): void {
+    void this.store.probeHandoff();
   }
 
   protected pull(choice: ModelRecommendation): void {
     void this.store.pullModel(choice);
   }
 
-  protected refresh(): void {
+  protected refreshOllama(): void {
     void this.store.refreshOllama();
   }
 

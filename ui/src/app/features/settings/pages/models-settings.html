@@ -1,173 +1,264 @@
 <div class="stack">
+  <!-- Section 1: Naming Lane -->
   <section class="panel">
     <div class="section-heading">
       <div>
-        <div class="section-title">Ollama connection</div>
-        <p>Models and prompts stay on this machine.</p>
+        <div class="section-title">Naming Lane</div>
+        <h2>Session titling worker</h2>
+        <p>Generates concise 3-8 word titles for active sessions at a fast cadence.</p>
       </div>
-      @if (store.ollama(); as status) {
-        <div class="probe" [class.ok]="status.available" [class.bad]="!status.available">
+      @if (store.namingProbe(); as probe) {
+        <div
+          class="probe"
+          [class.ok]="probe.available && probe.modelPresent"
+          [class.bad]="!probe.available"
+          [title]="probe.error || ''"
+        >
           <span class="dot"></span>
-          {{ status.available ? 'Connected' : 'Offline' }}
+          {{ probe.available ? (probe.modelPresent ? 'Connected' : 'Model not found') : (probe.error || 'Offline') }}
         </div>
       }
     </div>
-    <div class="host-row">
+
+    <div style="display: grid; gap: 14px; margin-top: 16px;">
       <label>
-        <span>Host</span>
-        <input
-          [value]="store.settings().ollamaHost"
-          (input)="onHostInput($any($event.target).value)"
-          placeholder="http://localhost:11434"
-        />
+        <span>Provider</span>
+        <select
+          class="shell-select"
+          [value]="store.settings().namingLane.provider"
+          (change)="onNamingProviderChange($any($event.target).value)"
+        >
+          <option value="ollama">Ollama (Native local API)</option>
+          <option value="openai">OpenAI compatible (/v1/chat/completions)</option>
+        </select>
       </label>
-      <button class="secondary refresh" type="button" [disabled]="store.refreshing()" (click)="refresh()">
-        {{ store.refreshing() ? 'Checking…' : 'Refresh models' }}
-      </button>
-    </div>
-  </section>
 
-  @if (store.ollama(); as status) {
-    <section class="panel hardware-panel">
-      <div>
-        <div class="section-title">This machine</div>
-        <div class="hardware-summary">
-          <strong>{{ status.hardware.platform }} · {{ status.hardware.architecture }}</strong>
-          <span>{{ formatBytes(status.hardware.totalMemory) }} memory</span>
-          <span>{{ status.hardware.logicalCpus }} logical CPUs</span>
-        </div>
-      </div>
-      <p>Recommendations prioritize low latency for short session titles.</p>
-    </section>
-
-    <section class="panel">
-      <div class="section-heading">
-        <div>
-          <div class="section-title">Naming model</div>
-          <h2>Choose an installed model</h2>
-        </div>
-        <span class="model-count">{{ status.models.length }} installed</span>
+      <div class="host-row">
+        <label>
+          <span>{{ store.settings().namingLane.provider === 'openai' ? 'API Base URL' : 'Ollama Host' }}</span>
+          <input
+            [value]="store.settings().namingLane.baseUrl"
+            (input)="onNamingHostInput($any($event.target).value)"
+            [placeholder]="store.settings().namingLane.provider === 'openai' ? 'http://localhost:1234/v1 or https://api.openai.com/v1' : 'http://localhost:11434'"
+          />
+        </label>
+        <button
+          class="secondary refresh"
+          type="button"
+          [disabled]="store.probingNaming()"
+          (click)="probeNaming()"
+        >
+          {{ store.probingNaming() ? 'Testing…' : 'Test connection' }}
+        </button>
       </div>
 
-      @if (status.modelDetails.length) {
-        <div class="model-grid">
-          @for (installed of status.modelDetails; track installed.name) {
-            <button
-              type="button"
-              class="model-option"
-              [class.selected]="store.settings().ollamaNamingModel === installed.name"
-              (click)="selectNaming(installed.name)"
-            >
-              <span class="radio"></span>
-              <span class="model-copy">
-                <strong class="mono">{{ installed.name }}</strong>
-                <small>
-                  {{ installed.parameterSize || 'Local model' }}
-                  @if (installed.quantizationLevel) {
-                    · {{ installed.quantizationLevel }}
-                  }
-                  · {{ formatBytes(installed.size) }}
-                </small>
-              </span>
-              @if (store.settings().ollamaNamingModel === installed.name) {
-                <span class="active-tag">Active</span>
-              }
-            </button>
-          }
-        </div>
-      } @else {
-        <div class="empty-models">
-          <strong>No local models found</strong>
-          <span>Pull a recommendation below to get started.</span>
-        </div>
+      @if (store.settings().namingLane.provider === 'openai') {
+        <label>
+          <span>API Key (optional for local servers)</span>
+          <input
+            type="password"
+            [value]="store.settings().namingLane.apiKey || ''"
+            (input)="onNamingApiKeyInput($any($event.target).value)"
+            placeholder="sk-… (leave blank for local unauthenticated proxies)"
+          />
+        </label>
       }
 
-      <label class="custom-model">
-        <span>Or enter any Ollama model name</span>
+      <label>
+        <span>Model identifier</span>
         <input
-          [value]="store.settings().ollamaNamingModel"
-          (input)="onNamingInput($any($event.target).value)"
-          placeholder="qwen3.5:0.8b"
+          [value]="store.settings().namingLane.model"
+          (input)="onNamingModelInput($any($event.target).value)"
+          list="naming-model-suggestions"
+          [placeholder]="store.settings().namingLane.provider === 'openai' ? 'e.g. gpt-4o-mini, qwen2.5-coder, etc.' : 'qwen3.5:0.8b'"
         />
-      </label>
-    </section>
-
-    <section class="panel">
-      <div class="section-heading">
-        <div>
-          <div class="section-title">Fast recommendations</div>
-          <h2>Optimized for session naming</h2>
-        </div>
-      </div>
-      <div class="recommendation-list">
-        @for (choice of status.recommendations; track choice.name) {
-          <article class="recommendation" [class.primary]="choice.recommended">
-            <div class="recommendation-main">
-              <div class="recommendation-title">
-                <strong class="mono">{{ choice.name }}</strong>
-                @if (choice.recommended) {
-                  <span class="recommended-tag">Recommended</span>
-                }
-                <span class="fit" [class]="'fit ' + choice.fit">{{ choice.fit }} fit</span>
-              </div>
-              <p>{{ choice.description }}</p>
-              <small
-                >{{ choice.label }} · {{ formatBytes(choice.downloadSize) }} download · ~{{
-                  formatBytes(choice.estimatedMemory)
-                }}
-                memory</small
-              >
-            </div>
-            @if (choice.installed) {
-              <button type="button" class="secondary" (click)="selectNaming(choice.name)">
-                {{ store.settings().ollamaNamingModel === choice.name ? 'Selected' : 'Use model' }}
-              </button>
-            } @else {
-              <button
-                type="button"
-                class="pull"
-                [disabled]="store.pulling() !== null || !status.available"
-                (click)="pull(choice)"
-              >
-                {{ store.pulling() === choice.name ? 'Pulling…' : 'Pull model' }}
-              </button>
+        <datalist id="naming-model-suggestions">
+          @if (store.namingProbe(); as probe) {
+            @for (m of probe.models; track m) {
+              <option [value]="m"></option>
             }
-          </article>
-        }
-      </div>
-    </section>
-
-    <section class="panel">
-      <div class="section-heading">
-        <div>
-          <div class="section-title">Handoff & compaction model</div>
-          <h2>Choose quality over raw speed</h2>
-        </div>
-      </div>
-      <p class="section-copy">
-        This model rewrites migration handoffs and compacted session history. A larger model is useful
-        here because these jobs run only when requested.
-      </p>
-      <label>
-        <span>Handoff model</span>
-        <input
-          [value]="store.settings().ollamaModel"
-          (input)="onHandoffInput($any($event.target).value)"
-          list="installed-ollama-models"
-          placeholder="gemma4:12b"
-        />
-        <datalist id="installed-ollama-models">
-          @for (installed of status.modelDetails; track installed.name) {
-            <option [value]="installed.name"></option>
           }
         </datalist>
       </label>
-    </section>
+    </div>
+
+    @if (store.settings().namingLane.provider === 'ollama') {
+      @if (store.ollama(); as status) {
+        @if (status.modelDetails.length) {
+          <div style="margin-top: 18px;">
+            <div class="section-title" style="margin-bottom: 8px;">Installed Ollama models</div>
+            <div class="model-grid">
+              @for (installed of status.modelDetails; track installed.name) {
+                <button
+                  type="button"
+                  class="model-option"
+                  [class.selected]="store.settings().namingLane.model === installed.name"
+                  (click)="selectNaming(installed.name)"
+                >
+                  <span class="radio"></span>
+                  <span class="model-copy">
+                    <strong class="mono">{{ installed.name }}</strong>
+                    <small>
+                      {{ installed.parameterSize || 'Local model' }}
+                      @if (installed.quantizationLevel) {
+                        · {{ installed.quantizationLevel }}
+                      }
+                      · {{ formatBytes(installed.size) }}
+                    </small>
+                  </span>
+                  @if (store.settings().namingLane.model === installed.name) {
+                    <span class="active-tag">Active</span>
+                  }
+                </button>
+              }
+            </div>
+          </div>
+        }
+      }
+    }
+  </section>
+
+  <!-- Section 2: Ollama Recommendations (shown if naming uses Ollama) -->
+  @if (store.settings().namingLane.provider === 'ollama') {
+    @if (store.ollama(); as status) {
+      <section class="panel">
+        <div class="section-heading">
+          <div>
+            <div class="section-title">Fast recommendations</div>
+            <h2>Optimized for session naming</h2>
+          </div>
+        </div>
+        <div class="recommendation-list">
+          @for (choice of status.recommendations; track choice.name) {
+            <article class="recommendation" [class.primary]="choice.recommended">
+              <div class="recommendation-main">
+                <div class="recommendation-title">
+                  <strong class="mono">{{ choice.name }}</strong>
+                  @if (choice.recommended) {
+                    <span class="recommended-tag">Recommended</span>
+                  }
+                  <span class="fit" [class]="'fit ' + choice.fit">{{ choice.fit }} fit</span>
+                </div>
+                <p>{{ choice.description }}</p>
+                <small
+                  >{{ choice.label }} · {{ formatBytes(choice.downloadSize) }} download · ~{{
+                    formatBytes(choice.estimatedMemory)
+                  }}
+                  memory</small
+                >
+              </div>
+              @if (choice.installed) {
+                <button type="button" class="secondary" (click)="selectNaming(choice.name)">
+                  {{ store.settings().namingLane.model === choice.name ? 'Selected' : 'Use model' }}
+                </button>
+              } @else {
+                <button
+                  type="button"
+                  class="pull"
+                  [disabled]="store.pulling() !== null || !status.available"
+                  (click)="pull(choice)"
+                >
+                  {{ store.pulling() === choice.name ? 'Pulling…' : 'Pull model' }}
+                </button>
+              }
+            </article>
+          }
+        </div>
+      </section>
+    }
   }
 
+  <!-- Section 3: Handoff & Compaction Lane -->
+  <section class="panel">
+    <div class="section-heading">
+      <div>
+        <div class="section-title">Handoff & Compaction Lane</div>
+        <h2>Handoff briefs & session history compaction</h2>
+        <p class="section-copy" style="margin: 5px 0 0;">
+          Rewrites handoff briefs and compacts older session history when transferring between agents.
+          Higher quality and larger context models are recommended here.
+        </p>
+      </div>
+      @if (store.handoffProbe(); as probe) {
+        <div
+          class="probe"
+          [class.ok]="probe.available && probe.modelPresent"
+          [class.bad]="!probe.available"
+          [title]="probe.error || ''"
+        >
+          <span class="dot"></span>
+          {{ probe.available ? (probe.modelPresent ? 'Connected' : 'Model not found') : (probe.error || 'Offline') }}
+        </div>
+      }
+    </div>
+
+    <div style="display: grid; gap: 14px; margin-top: 16px;">
+      <label>
+        <span>Provider</span>
+        <select
+          class="shell-select"
+          [value]="store.settings().handoffLane.provider"
+          (change)="onHandoffProviderChange($any($event.target).value)"
+        >
+          <option value="ollama">Ollama (Native local API)</option>
+          <option value="openai">OpenAI compatible (/v1/chat/completions)</option>
+        </select>
+      </label>
+
+      <div class="host-row">
+        <label>
+          <span>{{ store.settings().handoffLane.provider === 'openai' ? 'API Base URL' : 'Ollama Host' }}</span>
+          <input
+            [value]="store.settings().handoffLane.baseUrl"
+            (input)="onHandoffHostInput($any($event.target).value)"
+            [placeholder]="store.settings().handoffLane.provider === 'openai' ? 'http://localhost:1234/v1 or https://api.openai.com/v1' : 'http://localhost:11434'"
+          />
+        </label>
+        <button
+          class="secondary refresh"
+          type="button"
+          [disabled]="store.probingHandoff()"
+          (click)="probeHandoff()"
+        >
+          {{ store.probingHandoff() ? 'Testing…' : 'Test connection' }}
+        </button>
+      </div>
+
+      @if (store.settings().handoffLane.provider === 'openai') {
+        <label>
+          <span>API Key (optional for local servers)</span>
+          <input
+            type="password"
+            [value]="store.settings().handoffLane.apiKey || ''"
+            (input)="onHandoffApiKeyInput($any($event.target).value)"
+            placeholder="sk-… (leave blank for local unauthenticated proxies)"
+          />
+        </label>
+      }
+
+      <label>
+        <span>Model identifier</span>
+        <input
+          [value]="store.settings().handoffLane.model"
+          (input)="onHandoffModelInput($any($event.target).value)"
+          list="handoff-model-suggestions"
+          [placeholder]="store.settings().handoffLane.provider === 'openai' ? 'e.g. gpt-4o, claude-3-5-sonnet, local 14b model' : 'gemma4:12b'"
+        />
+        <datalist id="handoff-model-suggestions">
+          @if (store.handoffProbe(); as probe) {
+            @for (m of probe.models; track m) {
+              <option [value]="m"></option>
+            }
+          }
+        </datalist>
+      </label>
+    </div>
+  </section>
+
+  <!-- Save Bar -->
   <footer class="save-bar">
     @if (store.saved()) {
-      <span class="saved">Saved and connection checked</span>
+      <span class="saved">Saved and connections verified</span>
     }
     <button type="button" [disabled]="store.saving()" (click)="save()">
       {{ store.saving() ? 'Saving…' : 'Save settings' }}

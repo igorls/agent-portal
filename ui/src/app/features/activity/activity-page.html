@@ -223,9 +223,9 @@
         <div class="state empty small">
           <span class="glyph">✎</span>
           @if (!n.ollamaAvailable) {
-            No titles yet — start Ollama to enable naming.
+            No titles yet — ensure your naming model server is reachable.
           } @else if (!n.modelPresent) {
-            No titles yet — install the "{{ n.model }}" model to enable naming.
+            No titles yet — configure or install the "{{ n.model }}" model to enable naming.
           } @else {
             No titles generated yet. The worker names sessions in the background.
           }
