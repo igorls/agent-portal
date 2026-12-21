@@ -15,4 +15,4 @@ zstd = "0.13"
 sha2 = "0.10"
 # OpenCode stores sessions in a SQLite DB. Bundled feature ships SQLite itself
 # so there's no system libsqlite3 dependency on Windows.
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }

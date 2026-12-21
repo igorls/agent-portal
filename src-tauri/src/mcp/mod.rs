@@ -12,6 +12,7 @@ use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 
 use portal_core::adapter::SessionLocator;
+use portal_core::ir::Block;
 use portal_core::search::{self, SearchQuery};
 use serde_json::{json, Value};
 
@@ -445,9 +446,14 @@ fn tool_get_session_preview(state: &AppState, args: &Value) -> Result<String, Va
         session.timeline = kept;
     }
 
-    // Strip raw source lines if any slipped through for smaller payloads.
-    for t in &mut session.timeline {
-        t.raw = None;
+    // Raw lines and image bytes would swamp the caller's context.
+    let mut session = session.without_raw();
+    for block in session.timeline.iter_mut().flat_map(|t| &mut t.blocks) {
+        if let Block::Image { media_type, data } = block {
+            *block = Block::Text {
+                text: portal_core::media::label(media_type, data),
+            };
+        }
     }
 
     serde_json::to_string_pretty(&session).map_err(|e| rpc_error(-32000, &e.to_string()))

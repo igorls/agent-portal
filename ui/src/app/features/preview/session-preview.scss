@@ -538,6 +538,14 @@ pre {
   opacity: 0.85;
 }
 
+.b-image {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  margin: 6px 0;
+  border-radius: 6px;
+}
+
 .page-btn {
   width: 100%;
   padding: 8px;

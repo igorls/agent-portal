@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-21
+
+### Added
+- **Images** travel with a session between Claude Code and Codex, in messages
+  and in tool results, and show up in the session viewer. Agents that can only
+  store text get a label in place of each image.
+- **BentoKit Core** sessions can be read, and migrated to when the installed
+  CLI supports session imports. See `docs/bentokit-core-migrations.md`.
+- **ChatGPT conversations** can be imported from selected export files.
+- **Separate models for naming and handoff briefs**, each from Ollama or any
+  OpenAI-compatible server, with a connection check in Settings.
+- **Cursor** agent transcripts (read-only). Sessions under
+  `~/.cursor/projects/<slug>/agent-transcripts` are listed and opened.
+  The project slug is not turned back into a path. ACP sessions are not read.
+
+### Changed
+- Claude Code sessions are written with a **native compaction boundary**. A long
+  session resumes from its last checkpoint and keeps the full history on file.
+- The migration wizard shows how many tokens the target will load next to the
+  size of the full transcript, and what was changed or left behind.
+- MCP session previews describe images instead of sending their data.
+
+### Fixed
+- Codex sessions with encrypted compaction summaries, tool outputs that belong
+  to no call, or forked rollout files can be migrated. An unreadable summary is
+  rebuilt from the transcript.
+- Claude Code history from before a compaction is no longer lost when reading.
+- Migrating to Codex no longer rolls back because of failed tool calls or
+  replies made of several texts.
+- **Antigravity** swarm and subagent worktree conversations stay off the board.
+  A blank `parent_conversation_id` (the column default) is not a parent, so
+  top-level IDE conversations that also appear in the CLI summaries database
+  are listed again. CLI-only probe conversations stay off the board. A real
+  worktree under `antigravity/worktrees/<repo>/<name>` stays visible and groups
+  with its repository only when that parent can be read from the worktree's
+  gitdir.
+- **OpenCode 2.2–2.3** sessions in `session_v2` / `session_message` are listed
+  and read. OpenCode 1.x `session` / `message` / `part` databases still work.
+  Child sessions (`parent_id`) stay hidden.
+- **Claude Cowork** on Windows finds the Store app data under
+  `%LOCALAPPDATA%\Claude-Data\claude_<id>\` as well as the older
+  `%APPDATA%\Claude` location.
+- **Claude Code** titles set by the user (`custom-title`) win over generated
+  ones. Sessions checked out under `<repo>/.claude/worktrees/<name>`
+  group with the parent repository.
+- **Codex** rollouts with `thread_source=subagent` are hidden. Other rollouts,
+  including ones that only record a parent thread id, stay listed.
+- **Grok Build** sessions whose `session_kind` is `subagent`,
+  `subagent_resume`, or `subagent_fork` are hidden. Headless sessions stay
+  listed. A `worktree` session groups with `source_workspace_dir` when that
+  parent is present.
+
+### Security
+- Updated dependencies, including Tauri 2.13, Angular 22.3 and the bundled
+  SQLite, which resolves the known vulnerabilities in the previous versions.
+
 ## [0.2.2] - 2026-08-20
 
 ### Added
@@ -133,7 +189,8 @@ Download the installer for your platform from the GitHub Release assets.
 ### Installers
 Download the installer for your platform from the GitHub Release assets.
 
-[Unreleased]: https://github.com/igorls/agent-portal/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/igorls/agent-portal/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/igorls/agent-portal/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/igorls/agent-portal/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/igorls/agent-portal/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/igorls/agent-portal/compare/v0.1.3...v0.2.0

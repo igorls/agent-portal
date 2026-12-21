@@ -5,11 +5,11 @@ import type { MigrationKind } from "./MigrationKind";
 
 export type DryRunReport = { planId: string, kind: MigrationKind, sourceAgent: string, sourceNativeId: string, sourceTitle: string | null, targetAgent: string, cwd: string, turnCount: number, census: BlockCensus, predictedLosses: Array<LossNote>, unansweredToolCalls: number, 
 /**
- * Rough token estimate of the session's transferable content (chars/4).
+ * Rough token estimate of what the target loads to resume.
  */
 estimatedTokens: number, 
 /**
- * Source estimate before compacted-native transformation.
+ * Same estimate for the whole source transcript.
  */
 originalEstimatedTokens: number, 
 /**

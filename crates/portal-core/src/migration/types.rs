@@ -177,6 +177,8 @@ pub struct WritePlan {
 pub struct BlockCensus {
     pub text: u32,
     pub thinking: u32,
+    /// Images in messages; those inside tool results count with the result.
+    pub images: u32,
     pub tool_calls: u32,
     pub tool_results: u32,
     pub compaction: u32,
@@ -198,9 +200,9 @@ pub struct DryRunReport {
     pub census: BlockCensus,
     pub predicted_losses: Vec<LossNote>,
     pub unanswered_tool_calls: u32,
-    /// Rough token estimate of the session's transferable content (chars/4).
+    /// Rough token estimate of what the target loads to resume.
     pub estimated_tokens: u32,
-    /// Source estimate before compacted-native transformation.
+    /// Same estimate for the whole source transcript.
     pub original_estimated_tokens: u32,
     /// The target's approximate default context window, when known — for the UI
     /// to show alongside the estimate.

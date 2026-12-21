@@ -71,7 +71,12 @@ pub fn run() {
                         let _ = handle.hide();
                     }
                 });
+            } else {
+                eprintln!("WARNING: main window NOT found!");
             }
+
+            tray::show_main(app.handle());
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -82,6 +87,7 @@ pub fn run() {
             commands::get_session_preview,
             commands::check_ollama,
             commands::pull_ollama_model,
+            commands::probe_model_lane,
             commands::get_settings,
             commands::save_settings,
             commands::plan_migration,

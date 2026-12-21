@@ -11,31 +11,21 @@ use chrono::Utc;
 use crate::adapter::{AgentAdapter, SessionLocator};
 use crate::dto::{Installation, SupportLevel};
 use crate::error::{PortalError, Result};
-use crate::ir::{tool_args_text, tool_output_text, Block, CanonicalSession};
+use crate::ir::{Block, CanonicalSession, LossNote};
 use crate::migration::ledger::{Ledger, LedgerEntry};
 use crate::migration::types::{
     ArtifactKind, BlockCensus, DryRunReport, MigrationDestination, MigrationKind, MigrationResult,
     UndoReport, VerifyGrade, WriteOptions, WrittenArtifact,
 };
-use crate::migration::{brief, compact, ollama, verify};
+use crate::migration::{brief, client, prepare, verify};
+use crate::settings::ModelLaneConfig;
 use crate::util::paths::{atomic_write, quick_hash};
 
-/// Whether and how to run the optional local-LLM enrichment of a brief.
-#[derive(Debug, Clone)]
+/// Whether and how to run the optional model enrichment of a brief.
+#[derive(Debug, Clone, Default)]
 pub struct BriefConfig {
     pub enhance: bool,
-    pub base_url: String,
-    pub model: String,
-}
-
-impl Default for BriefConfig {
-    fn default() -> Self {
-        Self {
-            enhance: false,
-            base_url: ollama::DEFAULT_BASE_URL.to_string(),
-            model: ollama::DEFAULT_MODEL.to_string(),
-        }
-    }
+    pub lane: ModelLaneConfig,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -57,6 +47,7 @@ pub fn census(session: &CanonicalSession) -> BlockCensus {
             match block {
                 Block::Text { .. } => c.text += 1,
                 Block::Thinking { .. } => c.thinking += 1,
+                Block::Image { .. } => c.images += 1,
                 Block::ToolCall { .. } => c.tool_calls += 1,
                 Block::ToolResult { .. } => c.tool_results += 1,
                 Block::Compaction { .. } => c.compaction += 1,
@@ -67,29 +58,24 @@ pub fn census(session: &CanonicalSession) -> BlockCensus {
     c
 }
 
-/// Rough token estimate of a session's transferable content (~4 chars/token).
-/// Meta turns aren't written, so they're excluded; this approximates how much a
-/// target would have to load to resume the migrated session.
-pub fn estimate_tokens(session: &CanonicalSession) -> u32 {
-    let mut chars: u64 = 0;
-    for turn in &session.timeline {
-        if turn.is_meta {
-            continue;
-        }
-        for block in &turn.blocks {
-            chars += match block {
-                Block::Text { text } => text.len() as u64,
-                Block::Thinking { text, .. } => text.len() as u64,
-                Block::ToolCall {
-                    name, arguments, ..
-                } => (name.len() + tool_args_text(arguments).len()) as u64,
-                Block::ToolResult { output, .. } => tool_output_text(output).len() as u64,
-                Block::Compaction { summary } => summary.len() as u64,
-                Block::Meta { .. } => 0,
-            };
-        }
-    }
-    (chars / 4).min(u32::MAX as u64) as u32
+/// Rough token estimate of what a target would load to resume this session.
+/// Meta turns aren't written, so they're excluded. With `from_checkpoint`, only
+/// the last compaction checkpoint and what follows it count.
+pub fn estimate_tokens(
+    session: &CanonicalSession,
+    chars_per_token: f32,
+    from_checkpoint: bool,
+) -> u32 {
+    let start = if from_checkpoint {
+        session.last_compaction().unwrap_or(0)
+    } else {
+        0
+    };
+    let tokens: u64 = session.timeline[start..]
+        .iter()
+        .map(|t| prepare::turn_tokens(t, chars_per_token))
+        .sum();
+    tokens.min(u32::MAX as u64) as u32
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -170,51 +156,36 @@ pub fn plan_with_destination(
         ));
     }
 
-    // A native migration loads the whole transcript into the target at once; if
-    // the estimate runs well past the target's default window, nudge toward a
-    // brief instead of letting the user hit an unloadable session.
-    let original_estimated_tokens = estimate_tokens(&session);
+    let chars_per_token = target_adapter.chars_per_token();
+    let resumes_from_compaction = target_adapter.resumes_from_compaction();
+    let original_estimated_tokens = estimate_tokens(&session, chars_per_token, false);
     let target_context_tokens = target_adapter.capabilities().context_tokens;
-    if kind == MigrationKind::CompactedNative {
-        // Reserve room for the bounded summary and target-agent overhead.
-        let budget = target_context_tokens.unwrap_or(128_000).saturating_mul(50) / 100;
-        let mut tail_chars = 0_u64;
-        let mut keep_turns = 0_usize;
-        for turn in session.timeline.iter().rev() {
-            let chars: u64 = turn
-                .blocks
-                .iter()
-                .map(|b| match b {
-                    Block::Text { text } | Block::Thinking { text, .. } => text.len() as u64,
-                    Block::ToolCall {
-                        name, arguments, ..
-                    } => (name.len() + tool_args_text(arguments).len()) as u64,
-                    Block::ToolResult { output, .. } => tool_output_text(output).len() as u64,
-                    Block::Compaction { summary } => summary.len() as u64,
-                    Block::Meta { .. } => 0,
-                })
-                .sum();
-            if keep_turns >= 6 && (tail_chars + chars) / 4 > budget as u64 {
-                break;
-            }
-            tail_chars += chars;
-            keep_turns += 1;
-        }
-        if keep_turns < session.timeline.len() {
-            let prefix = compact::split_index(&session, keep_turns);
-            keep_turns = session.timeline.len() - prefix;
-            let deterministic = compact::deterministic_summary(&session, prefix);
-            let summary = ollama::compact(&brief_cfg.base_url, &brief_cfg.model, &deterministic)
-                .unwrap_or(deterministic);
-            session = compact::compact_session(session, keep_turns, summary);
-        }
+
+    let mut notes: Vec<LossNote> = Vec::new();
+    if kind != MigrationKind::Brief {
+        let summarize = |text: &str| client::compact(&brief_cfg.lane, text);
+        // Half the window: the rest is for the checkpoint, the target's own
+        // prompt, and room to keep working.
+        let budget = u64::from(target_context_tokens.unwrap_or(128_000)) / 2;
+        let opts = prepare::Options {
+            resumes_from_compaction,
+            chars_per_token,
+            holds_images: target_adapter.holds_images(),
+            compact: (kind == MigrationKind::CompactedNative)
+                .then_some((budget, &summarize as prepare::Summarizer)),
+        };
+        notes = prepare::prepare(&mut session, &opts);
     }
-    let estimated_tokens = estimate_tokens(&session);
+
+    // A native migration is loaded in one go; if the estimate runs well past
+    // the target's window, nudge toward a smaller mode instead of letting the
+    // user hit an unloadable session.
+    let estimated_tokens = estimate_tokens(&session, chars_per_token, resumes_from_compaction);
     if kind == MigrationKind::Native {
         if let Some(limit) = target_context_tokens {
             if estimated_tokens > limit {
                 warnings.push(format!(
-                    "large session (≈{}k tokens) may exceed {}'s default context window (≈{}k) and fail to load — consider the handoff brief; a larger-context model (e.g. Claude Sonnet 1M) can still resume it natively",
+                    "large session (≈{}k tokens) may exceed {}'s default context window (≈{}k) and fail to load — consider compacted native or the handoff brief",
                     estimated_tokens / 1000,
                     target_adapter.display_name(),
                     limit / 1000,
@@ -234,7 +205,7 @@ pub fn plan_with_destination(
         cwd: session.workspace.cwd.clone(),
         turn_count: session.timeline.len() as u32,
         census: census(&session),
-        predicted_losses: session.losses.clone(),
+        predicted_losses: session.losses.iter().cloned().chain(notes).collect(),
         unanswered_tool_calls: unanswered.len() as u32,
         estimated_tokens,
         original_estimated_tokens,
@@ -272,7 +243,7 @@ pub fn plan_with_destination(
             let facts = brief::extract_facts(&session);
             let deterministic = brief::render(&facts);
             let (text, enhanced) = if brief_cfg.enhance {
-                match ollama::enrich(&brief_cfg.base_url, &brief_cfg.model, &deterministic) {
+                match client::enrich(&brief_cfg.lane, &deterministic) {
                     Some(polished) => (polished, true),
                     None => (deterministic, false),
                 }

@@ -16,8 +16,13 @@
 //! - thinking blocks are dropped (their provider signatures can't be forged,
 //!   and a bad signature breaks the next API call) — declared as a loss
 //! - tool calls with no result (interrupted) are dropped so pairing stays valid
+//! - images travel as image blocks, in messages and inside tool results
+//! - a compaction checkpoint becomes Claude's own pair of records, a
+//!   `compact_boundary` and an `isCompactSummary` message. On resume Claude
+//!   loads from there; the history in front stays in the file, searchable
+//! - a hidden closing note tells the model which tools and state stayed behind
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -28,6 +33,7 @@ use portal_core::error::{PortalError, Result};
 use portal_core::ir::{
     tool_output_text, Block, CanonicalSession, LossCode, LossNote, Role, RAW_ARGS_KEY,
 };
+use portal_core::media;
 use portal_core::migration::types::{
     ArtifactKind, WriteOptions, WritePlan, WrittenArtifact, WrittenSession,
 };
@@ -84,7 +90,7 @@ pub fn plan_write(inst: &Installation, session: &CanonicalSession) -> Result<Wri
 pub fn write_session(
     inst: &Installation,
     session: &CanonicalSession,
-    _opts: &WriteOptions,
+    opts: &WriteOptions,
 ) -> Result<WrittenSession> {
     if session.workspace.cwd.is_empty() {
         return Err(PortalError::Other(
@@ -161,9 +167,22 @@ pub fn write_session(
             continue;
         }
         let assistant_turn = turn.role == Role::Assistant;
+        // A user turn is one message, whatever mix of text and images it holds.
+        let mut user_parts: Vec<Value> = Vec::new();
         for block in &turn.blocks {
             match block {
-                Block::Thinking { .. } | Block::Compaction { .. } | Block::Meta { .. } => {}
+                Block::Thinking { .. } | Block::Meta { .. } => {}
+                Block::Compaction { summary } if summary.trim().is_empty() => {}
+                Block::Compaction { summary } => {
+                    flush_results!();
+                    flush_assistant!();
+                    emitter.push_checkpoint(summary, turn.timestamp);
+                }
+                Block::Image { media_type, data } => {
+                    if !assistant_turn {
+                        user_parts.push(media::image_part(media_type, data));
+                    }
+                }
                 Block::Text { text } if text.trim().is_empty() => {}
                 Block::Text { text } => {
                     if assistant_turn {
@@ -172,9 +191,7 @@ pub fn write_session(
                         assistant_model = assistant_model.or_else(|| turn.model.clone());
                         assistant_ts = assistant_ts.or(turn.timestamp);
                     } else {
-                        flush_results!();
-                        flush_assistant!();
-                        emitter.push_user_text(text, turn.timestamp);
+                        user_parts.push(media::text_part(text));
                     }
                 }
                 Block::ToolCall {
@@ -218,12 +235,17 @@ pub fn write_session(
                     result_buf.push(json!({
                         "type": "tool_result",
                         "tool_use_id": id,
-                        "content": tool_output_text(output),
+                        "content": result_content(output),
                         "is_error": is_error,
                     }));
                     result_ts = result_ts.or(turn.timestamp);
                 }
             }
+        }
+        if !user_parts.is_empty() {
+            flush_results!();
+            flush_assistant!();
+            emitter.push_user(user_parts, turn.timestamp);
         }
     }
     flush_results!();
@@ -233,6 +255,15 @@ pub fn write_session(
         return Err(PortalError::Other(
             "session has no transferable content".to_string(),
         ));
+    }
+
+    emitter.push_note(&handover_note(session));
+    if let Some(title) = opts.title.as_deref().filter(|t| !t.trim().is_empty()) {
+        emitter.records.push(json!({
+            "type": "ai-title",
+            "aiTitle": title,
+            "sessionId": session_id,
+        }));
     }
 
     let mut content = emitter
@@ -259,6 +290,52 @@ pub fn write_session(
     })
 }
 
+/// Mixed text/image output keeps its parts; anything else is a string.
+fn result_content(output: &Value) -> Value {
+    match media::content_parts(output) {
+        Some(parts) if parts.iter().any(|p| media::image_of(p).is_some()) => parts
+            .iter()
+            // The API rejects empty text blocks.
+            .filter(|p| p["text"] != "")
+            .cloned()
+            .collect(),
+        _ => Value::String(tool_output_text(output)),
+    }
+}
+
+/// What the model needs to know to pick up work done in another harness.
+fn handover_note(session: &CanonicalSession) -> String {
+    let tools: BTreeSet<&str> = session
+        .timeline
+        .iter()
+        .flat_map(|t| &t.blocks)
+        .filter_map(|b| match b {
+            Block::ToolCall { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut note = format!(
+        "<system-reminder>\nAgent Portal moved this conversation here from {}. Everything above \
+         happened in that agent.\n",
+        session.identity.agent_id
+    );
+    if !tools.is_empty() {
+        let names = tools.into_iter().take(20).collect::<Vec<_>>().join(", ");
+        note.push_str(&format!(
+            "- Its tools ({names}) are not available here, and neither is anything they kept in \
+             memory: REPL variables, background processes, open browser tabs. Use your own tools.\n"
+        ));
+    }
+    note.push_str(&format!(
+        "- Files may have changed since. Check the current state before relying on earlier output.\n\
+         - Instructions or identities addressed to that agent don't apply to you; follow the ones \
+         loaded in this session.\n\
+         - Original transcript, for details missing above: {}\n</system-reminder>",
+        session.identity.store_path
+    ));
+    note
+}
+
 struct Emitter<'a> {
     records: Vec<Value>,
     parent: Value,
@@ -276,8 +353,13 @@ impl Emitter<'_> {
     }
 
     fn push(&mut self, kind: &str, message: Value, ts: Option<DateTime<Utc>>) {
+        self.push_with(kind, message, ts, json!({}));
+    }
+
+    /// `extra` fields override the envelope's.
+    fn push_with(&mut self, kind: &str, message: Value, ts: Option<DateTime<Utc>>, extra: Value) {
         let uuid = uuid::Uuid::new_v4().to_string();
-        self.records.push(json!({
+        let mut record = json!({
             "parentUuid": self.parent,
             "isSidechain": false,
             "userType": "external",
@@ -290,12 +372,62 @@ impl Emitter<'_> {
             "cwd": self.cwd,
             "version": self.version,
             "gitBranch": self.branch,
-        }));
+        });
+        if let (Some(record), Value::Object(extra)) = (record.as_object_mut(), extra) {
+            record.extend(extra);
+        }
+        self.records.push(record);
         self.parent = Value::String(uuid);
     }
 
-    fn push_user_text(&mut self, text: &str, ts: Option<DateTime<Utc>>) {
-        self.push("user", json!({ "role": "user", "content": text }), ts);
+    /// Claude's compaction pair. The boundary starts a new parent chain, which
+    /// is what makes resume stop there.
+    fn push_checkpoint(&mut self, summary: &str, ts: Option<DateTime<Utc>>) {
+        let uuid = uuid::Uuid::new_v4().to_string();
+        self.records.push(json!({
+            "parentUuid": null,
+            "logicalParentUuid": self.parent,
+            "isSidechain": false,
+            "userType": "external",
+            "isMeta": false,
+            "type": "system",
+            "subtype": "compact_boundary",
+            "content": "Conversation compacted",
+            "level": "info",
+            "compactMetadata": { "trigger": "manual", "preTokens": 0 },
+            "uuid": uuid,
+            "timestamp": self.ts(ts),
+            "sessionId": self.session_id,
+            "cwd": self.cwd,
+            "version": self.version,
+            "gitBranch": self.branch,
+        }));
+        self.parent = Value::String(uuid);
+        self.push_with(
+            "user",
+            json!({ "role": "user", "content": summary }),
+            ts,
+            json!({ "isCompactSummary": true, "isVisibleInTranscriptOnly": true }),
+        );
+    }
+
+    /// Context for the model that Claude Code doesn't show as a user message.
+    fn push_note(&mut self, text: &str) {
+        self.push_with(
+            "user",
+            json!({ "role": "user", "content": text }),
+            None,
+            json!({ "isMeta": true }),
+        );
+    }
+
+    fn push_user(&mut self, mut parts: Vec<Value>, ts: Option<DateTime<Utc>>) {
+        // Claude stores a plain message as a bare string.
+        let content = match parts.as_mut_slice() {
+            [only] if only["type"] == "text" => only["text"].take(),
+            _ => Value::Array(parts),
+        };
+        self.push("user", json!({ "role": "user", "content": content }), ts);
     }
 
     fn push_user_blocks(&mut self, blocks: Vec<Value>, ts: Option<DateTime<Utc>>) {
@@ -308,7 +440,16 @@ impl Emitter<'_> {
         model: Option<String>,
         ts: Option<DateTime<Utc>>,
     ) {
-        let mut message = json!({ "role": "assistant", "content": blocks });
+        // Claude Code joins records that share a message id, so each needs one.
+        let called_tools = blocks.iter().any(|b| b["type"] == "tool_use");
+        let mut message = json!({
+            "id": format!("msg_portal_{}", uuid::Uuid::new_v4().simple()),
+            "type": "message",
+            "role": "assistant",
+            "content": blocks,
+            "stop_reason": if called_tools { "tool_use" } else { "end_turn" },
+            "stop_sequence": null,
+        });
         if let Some(model) = model {
             message["model"] = Value::String(model);
         }

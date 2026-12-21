@@ -7,7 +7,7 @@ use chrono::Utc;
 use portal_core::adapter::SessionLocator;
 use portal_core::dto::SessionSummary;
 use portal_core::ir::{tool_args_text, Block};
-use portal_core::migration::ollama;
+use portal_core::migration::client;
 use tauri::Emitter;
 
 use crate::state::AppState;
@@ -84,13 +84,9 @@ pub fn needs_naming(summary: &SessionSummary, priority: u8) -> bool {
 /// that still lack a current title — the loop uses it to choose its cadence.
 fn run_pass(state: &AppState, app: &tauri::AppHandle) -> u32 {
     let settings = state.settings.load();
-    let status = ollama::status(&settings.ollama_host);
-    if !status
-        .models
-        .iter()
-        .any(|m| m == &settings.ollama_naming_model)
-    {
-        // No model → nothing to run; leave the worker marked idle.
+    let probe = client::probe_lane(&settings.naming_lane);
+    if !probe.available || !probe.model_present {
+        // No model or server unreachable → nothing to run; leave the worker marked idle.
         emit_progress(state, app, |p| {
             p.active = false;
             p.current = None;
@@ -226,11 +222,7 @@ fn name_one(
         // starts, etc.). A local fallback clears the queue without a retry loop.
         fallback_title(summary)
     } else {
-        match ollama::title(
-            &settings.ollama_host,
-            &settings.ollama_naming_model,
-            &activity,
-        ) {
+        match client::title(&settings.naming_lane, &activity) {
             Some(t) => t,
             None => return NameOutcome::RetryLater,
         }

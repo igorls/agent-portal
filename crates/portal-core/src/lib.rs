@@ -4,6 +4,7 @@ pub mod error;
 pub mod index;
 pub mod ir;
 pub mod launch;
+pub mod media;
 pub mod migration;
 pub mod registry;
 pub mod search;

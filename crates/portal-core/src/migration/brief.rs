@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ir::{Block, CanonicalSession, Role};
+use crate::ir::{Attachment, Block, CanonicalSession, Role};
 
 const RECENT_TURNS: usize = 8;
 const GOAL_MAX_CHARS: usize = 1200;
@@ -61,6 +61,20 @@ pub fn extract_facts(session: &CanonicalSession) -> BriefFacts {
     let mut seen_files = std::collections::HashSet::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut commands: Vec<String> = Vec::new();
+    let mut changed: Vec<(&String, u32)> = session
+        .attachments
+        .iter()
+        .filter_map(|a| match a {
+            Attachment::ChangedFile { path, changes } => Some((path, *changes)),
+            _ => None,
+        })
+        .collect();
+    changed.sort_by_key(|(_, changes)| std::cmp::Reverse(*changes));
+    for (path, _) in changed {
+        if seen_files.insert(path.clone()) {
+            files.push(path.clone());
+        }
+    }
     for turn in &session.timeline {
         for block in &turn.blocks {
             if let Block::ToolCall {

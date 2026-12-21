@@ -33,13 +33,66 @@ pub enum LaunchShell {
     Fish,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProviderKind {
+    #[default]
+    Ollama,
+    Openai,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelLaneConfig {
+    #[serde(default)]
+    pub provider: ModelProviderKind,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+pub fn default_naming_lane() -> ModelLaneConfig {
+    ModelLaneConfig {
+        provider: ModelProviderKind::Ollama,
+        base_url: ollama::DEFAULT_BASE_URL.into(),
+        model: default_naming_model(),
+        api_key: None,
+    }
+}
+
+pub fn default_handoff_lane() -> ModelLaneConfig {
+    ModelLaneConfig {
+        provider: ModelProviderKind::Ollama,
+        base_url: ollama::DEFAULT_BASE_URL.into(),
+        model: ollama::DEFAULT_MODEL.into(),
+        api_key: None,
+    }
+}
+
+impl Default for ModelLaneConfig {
+    fn default() -> Self {
+        default_handoff_lane()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default = "default_naming_lane")]
+    pub naming_lane: ModelLaneConfig,
+    #[serde(default = "default_handoff_lane")]
+    pub handoff_lane: ModelLaneConfig,
+    #[serde(default = "default_ollama_host")]
     pub ollama_host: String,
     #[serde(default = "default_naming_model")]
     pub ollama_naming_model: String,
+    #[serde(default = "default_handoff_model")]
     pub ollama_model: String,
     /// Shell that runs agent CLIs when launching from the board / wizard.
     #[serde(default)]
@@ -63,6 +116,12 @@ pub struct AppSettings {
     pub ollama_embed_model: String,
 }
 
+fn default_ollama_host() -> String {
+    ollama::DEFAULT_BASE_URL.into()
+}
+fn default_handoff_model() -> String {
+    ollama::DEFAULT_MODEL.into()
+}
 fn default_naming_model() -> String {
     ollama::DEFAULT_NAMING_MODEL.into()
 }
@@ -79,9 +138,11 @@ fn default_embed_provider() -> String {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            ollama_host: ollama::DEFAULT_BASE_URL.into(),
+            naming_lane: default_naming_lane(),
+            handoff_lane: default_handoff_lane(),
+            ollama_host: default_ollama_host(),
             ollama_naming_model: default_naming_model(),
-            ollama_model: ollama::DEFAULT_MODEL.into(),
+            ollama_model: default_handoff_model(),
             launch_shell: LaunchShell::Auto,
             mcp_http_enabled: true,
             mcp_http_port: default_mcp_port(),
@@ -94,18 +155,29 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn validate(&self) -> Result<()> {
-        if !(self.ollama_host.starts_with("http://") || self.ollama_host.starts_with("https://")) {
+        let naming_base = self.naming_lane.base_url.trim();
+        if !naming_base.is_empty()
+            && !(naming_base.starts_with("http://") || naming_base.starts_with("https://"))
+        {
+            return Err(PortalError::Other(
+                "Naming lane base URL must start with http:// or https://".into(),
+            ));
+        }
+
+        let handoff_base = self.handoff_lane.base_url.trim();
+        if !handoff_base.is_empty()
+            && !(handoff_base.starts_with("http://") || handoff_base.starts_with("https://"))
+        {
+            return Err(PortalError::Other(
+                "Handoff lane base URL must start with http:// or https://".into(),
+            ));
+        }
+
+        let host = self.ollama_host.trim();
+        if !host.is_empty() && !(host.starts_with("http://") || host.starts_with("https://")) {
             return Err(PortalError::Other(
                 "Ollama host must start with http:// or https://".into(),
             ));
-        }
-        if self.ollama_model.trim().is_empty() {
-            return Err(PortalError::Other(
-                "Ollama handoff model is required".into(),
-            ));
-        }
-        if self.ollama_naming_model.trim().is_empty() {
-            return Err(PortalError::Other("Ollama naming model is required".into()));
         }
         let prov = self.embed_provider.trim().to_ascii_lowercase();
         if prov != "hash" && prov != "ollama" {
@@ -155,13 +227,29 @@ impl SettingsStore {
         std::fs::read_to_string(&self.path)
             .ok()
             .and_then(|json| {
-                let has_naming_model = serde_json::from_str::<serde_json::Value>(&json)
-                    .ok()
-                    .and_then(|value| value.get("ollamaNamingModel").cloned())
-                    .is_some();
-                let mut settings = serde_json::from_str::<AppSettings>(&json).ok()?;
+                let parsed = serde_json::from_str::<serde_json::Value>(&json).ok()?;
+                let has_naming_model = parsed.get("ollamaNamingModel").is_some();
+                let has_naming_lane = parsed.get("namingLane").is_some();
+                let has_handoff_lane = parsed.get("handoffLane").is_some();
+                let mut settings = serde_json::from_value::<AppSettings>(parsed).ok()?;
                 if !has_naming_model {
                     settings.ollama_naming_model = settings.ollama_model.clone();
+                }
+                if !has_naming_lane {
+                    settings.naming_lane = ModelLaneConfig {
+                        provider: ModelProviderKind::Ollama,
+                        base_url: settings.ollama_host.clone(),
+                        model: settings.ollama_naming_model.clone(),
+                        api_key: None,
+                    };
+                }
+                if !has_handoff_lane {
+                    settings.handoff_lane = ModelLaneConfig {
+                        provider: ModelProviderKind::Ollama,
+                        base_url: settings.ollama_host.clone(),
+                        model: settings.ollama_model.clone(),
+                        api_key: None,
+                    };
                 }
                 Some(settings)
             })
@@ -170,6 +258,58 @@ impl SettingsStore {
 
     pub fn save(&self, settings: &AppSettings) -> Result<()> {
         let mut settings = settings.clone();
+        settings.naming_lane.base_url = settings
+            .naming_lane
+            .base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        settings.naming_lane.model = settings.naming_lane.model.trim().to_string();
+        if let Some(ref mut key) = settings.naming_lane.api_key {
+            *key = key.trim().to_string();
+        }
+
+        settings.handoff_lane.base_url = settings
+            .handoff_lane
+            .base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        settings.handoff_lane.model = settings.handoff_lane.model.trim().to_string();
+        if let Some(ref mut key) = settings.handoff_lane.api_key {
+            *key = key.trim().to_string();
+        }
+
+        if settings.naming_lane.model.is_empty()
+            || (settings.naming_lane.model == default_naming_model()
+                && !settings.ollama_naming_model.is_empty()
+                && settings.ollama_naming_model != default_naming_model())
+        {
+            settings.naming_lane.model = settings.ollama_naming_model.clone();
+        } else if settings.naming_lane.provider == ModelProviderKind::Ollama {
+            settings.ollama_naming_model = settings.naming_lane.model.clone();
+        }
+
+        if settings.handoff_lane.model.is_empty()
+            || (settings.handoff_lane.model == default_handoff_model()
+                && !settings.ollama_model.is_empty()
+                && settings.ollama_model != default_handoff_model())
+        {
+            settings.handoff_lane.model = settings.ollama_model.clone();
+        } else if settings.handoff_lane.provider == ModelProviderKind::Ollama {
+            settings.ollama_model = settings.handoff_lane.model.clone();
+        }
+
+        if settings.naming_lane.base_url.is_empty()
+            || (settings.naming_lane.base_url == default_ollama_host()
+                && !settings.ollama_host.is_empty()
+                && settings.ollama_host != default_ollama_host())
+        {
+            settings.naming_lane.base_url = settings.ollama_host.clone();
+        } else if settings.naming_lane.provider == ModelProviderKind::Ollama {
+            settings.ollama_host = settings.naming_lane.base_url.clone();
+        }
+
         settings.ollama_host = settings
             .ollama_host
             .trim()
@@ -229,6 +369,38 @@ mod tests {
         .unwrap();
         assert_eq!(store.load().ollama_naming_model, "legacy:7b");
         assert_eq!(store.load().launch_shell, LaunchShell::Auto);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn lane_settings_persist_and_migrate_from_legacy() {
+        let dir = std::env::temp_dir().join(format!("portal-lanes-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SettingsStore::new(&dir);
+        std::fs::write(
+            &store.path,
+            r#"{"ollamaHost":"http://localhost:11434","ollamaModel":"gemma:7b","ollamaNamingModel":"qwen:0.5b"}"#,
+        )
+        .unwrap();
+        let loaded = store.load();
+        assert_eq!(loaded.naming_lane.model, "qwen:0.5b");
+        assert_eq!(loaded.naming_lane.provider, ModelProviderKind::Ollama);
+        assert_eq!(loaded.handoff_lane.model, "gemma:7b");
+        assert_eq!(loaded.handoff_lane.provider, ModelProviderKind::Ollama);
+
+        let mut updated = loaded.clone();
+        updated.naming_lane = ModelLaneConfig {
+            provider: ModelProviderKind::Openai,
+            base_url: "http://localhost:1234/v1".into(),
+            model: "qwen2.5-coder".into(),
+            api_key: Some("secret".into()),
+        };
+        store.save(&updated).unwrap();
+        let reloaded = store.load();
+        assert_eq!(reloaded.naming_lane.provider, ModelProviderKind::Openai);
+        assert_eq!(reloaded.naming_lane.base_url, "http://localhost:1234/v1");
+        assert_eq!(reloaded.naming_lane.model, "qwen2.5-coder");
+        assert_eq!(reloaded.naming_lane.api_key.as_deref(), Some("secret"));
         std::fs::remove_dir_all(dir).ok();
     }
 }

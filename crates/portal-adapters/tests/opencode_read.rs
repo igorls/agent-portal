@@ -154,3 +154,76 @@ fn reads_opencode_session_with_paired_tools_and_reasoning() {
 
     std::fs::remove_dir_all(&tmp).ok();
 }
+
+#[test]
+fn reads_opencode_v2_sessions_and_keeps_v1() {
+    let tmp = std::env::temp_dir().join(format!("portal-oc-v2-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let db = tmp.join("opencode.db");
+    let _ = std::fs::remove_file(&db);
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL,
+             title TEXT, model TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER);
+         CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER, data TEXT NOT NULL);
+         CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL,
+             time_created INTEGER, data TEXT NOT NULL);
+         CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL,
+             title TEXT, version TEXT, model TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER);
+         CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER,
+             type TEXT NOT NULL, time_created INTEGER, data TEXT NOT NULL);
+         INSERT INTO session (id, parent_id, directory, title, model, time_created, time_updated)
+           VALUES ('ses_v1', NULL, 'P:/demo/v1', 'Legacy session', '{\"id\":\"old\"}', 1000, 2000);
+         INSERT INTO message (id, session_id, time_created, data) VALUES ('m1','ses_v1',1000,'{\"role\":\"user\"}');
+         INSERT INTO part (id, message_id, session_id, time_created, data)
+           VALUES ('p1','m1','ses_v1',1000,'{\"type\":\"text\",\"text\":\"legacy prompt\"}');
+         INSERT INTO session_v2 (id, parent_id, directory, title, version, model, time_created, time_updated)
+           VALUES ('ses_v2', '', 'P:/demo/v2', 'V2 session', '2.3.0', '{\"id\":\"glm-5.2\"}', 3000, 4000);
+         INSERT INTO session_v2 (id, parent_id, directory, title, version, time_created, time_updated)
+           VALUES ('ses_child', 'ses_v2', 'P:/demo/v2', 'child', '2.3.0', 3001, 4001);
+         INSERT INTO session_message (id, session_id, seq, type, time_created, data) VALUES
+           ('u1','ses_v2',1,'user',3000,'{\"text\":\"Explain the v2 auth module\"}'),
+           ('a1','ses_v2',2,'assistant',3100,'{\"model\":{\"id\":\"glm-5.2\"},\"tokens\":{\"input\":4,\"output\":2,\"cache\":{\"read\":1,\"write\":0}},\"content\":[{\"type\":\"text\",\"text\":\"Auth is checked first.\"},{\"type\":\"tool\",\"id\":\"call_v2\",\"name\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"file\":\"auth.ts\"},\"content\":[{\"type\":\"text\",\"text\":\"login handler\"}]}}]}');",
+    )
+    .unwrap();
+    drop(conn);
+
+    let adapter = OpenCodeAdapter;
+    let inst = Installation {
+        cli_path: None,
+        version: Some("2.3.0".into()),
+        store_root: db.display().to_string(),
+    };
+    let snapshot = adapter.snapshot(&inst).expect("snapshot");
+    let mut ids: Vec<_> = snapshot
+        .iter()
+        .flat_map(|(_, sessions)| sessions.iter().map(|session| session.native_id.clone()))
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec!["ses_v1".to_string(), "ses_v2".to_string()]);
+
+    let session = adapter
+        .read_session(
+            &inst,
+            &SessionLocator {
+                native_id: "ses_v2".into(),
+                store_path: None,
+            },
+        )
+        .expect("read v2");
+    assert!(session.validate().is_empty(), "{:?}", session.validate());
+    assert_eq!(session.title.as_deref(), Some("V2 session"));
+    assert_eq!(session.timeline.len(), 2);
+    assert!(matches!(
+        session.timeline[0].blocks[0],
+        Block::Text { ref text } if text == "Explain the v2 auth module"
+    ));
+    assert!(session.timeline[1].blocks.iter().any(|block| matches!(
+        block,
+        Block::ToolCall { name, .. } if name == "read"
+    )));
+    assert_eq!(session.usage.input_tokens, 4);
+    assert_eq!(session.usage.output_tokens, 2);
+
+    std::fs::remove_dir_all(&tmp).ok();
+}

@@ -76,7 +76,7 @@ export type WorkGroup = {
 
 export function isProseTurn(turn: Turn): boolean {
   return turn.blocks.some((b) => {
-    if (b.kind === 'compaction') return true;
+    if (b.kind === 'compaction' || b.kind === 'image') return true;
     return b.kind === 'text' && b.text.trim().length > 0 && !toolNameFromDump(b.text);
   });
 }

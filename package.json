@@ -1,6 +1,6 @@
 {
   "name": "agent-portal",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "Desktop portability layer for coding-agent sessions — a task board to view and migrate sessions between installed agents.",
   "scripts": {
@@ -16,6 +16,6 @@
     "mcp:http-smoke": "pwsh -File scripts/mcp-http-smoke.ps1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2"
+    "@tauri-apps/cli": "^2.13.1"
   }
 }

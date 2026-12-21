@@ -9,6 +9,7 @@ use portal_core::error::PortalError;
 use portal_core::index::session_revision;
 use portal_core::ir::CanonicalSession;
 use portal_core::launch;
+use portal_core::migration::client::{self, ModelLaneProbe};
 use portal_core::migration::engine::{self, BriefConfig};
 use portal_core::migration::ledger::LedgerEntry;
 use portal_core::migration::ollama::{self, OllamaStatus};
@@ -16,7 +17,7 @@ use portal_core::migration::types::{
     CommandSpec, DryRunReport, MigrationKind, MigrationResult, UndoReport,
 };
 use portal_core::search::{self, SearchIndexStatus, SearchQuery, SearchResponse};
-use portal_core::settings::AppSettings;
+use portal_core::settings::{AppSettings, ModelLaneConfig};
 use serde::Serialize;
 
 use crate::state::AppState;
@@ -369,6 +370,11 @@ pub async fn pull_ollama_model(
     .await
 }
 
+#[tauri::command]
+pub async fn probe_model_lane(lane: ModelLaneConfig) -> Result<ModelLaneProbe, PortalError> {
+    run_blocking(move || Ok(client::probe_lane(&lane))).await
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn plan_migration(
@@ -404,8 +410,7 @@ pub async fn plan_migration(
         let settings = s.settings.load();
         let brief_cfg = BriefConfig {
             enhance: enhance.unwrap_or(false),
-            base_url: settings.ollama_host,
-            model: settings.ollama_model,
+            lane: settings.handoff_lane,
         };
 
         let planned = engine::plan_with_destination(
@@ -580,9 +585,9 @@ pub async fn naming_status(
     let s = state.inner().clone();
     run_blocking(move || {
         let settings = s.settings.load();
-        let status = ollama::status(&settings.ollama_host);
-        let naming_model = settings.ollama_naming_model;
-        let model_present = status.models.iter().any(|m| m == &naming_model);
+        let probe = client::probe_lane(&settings.naming_lane);
+        let naming_model = settings.naming_lane.model.clone();
+        let model_present = probe.model_present;
 
         // The cached board is what the worker overlays titles onto; fall back to
         // a fresh scan only on a cold cache.
@@ -660,7 +665,7 @@ pub async fn naming_status(
         entries.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
 
         Ok(NamingReport {
-            ollama_available: status.available,
+            ollama_available: probe.available,
             model: naming_model,
             model_present,
             window_hours: crate::naming::RECENT_WINDOW_HOURS as u32,
